@@ -59,3 +59,23 @@ def test_clean_high_dpi_okabe_ito_passes(tmp_path: Path) -> None:
     assert audit.cvd_collapsed_pairs == 0
     assert audit.metadata_leaks == 0
     assert main(["check", str(fig), "--journal", "nature", "--fail-on", "fail"]) == 0
+
+
+def test_cli_detects_pdf_leaks_and_directory_json_output(tmp_path: Path, capsys: object) -> None:
+    import json
+
+    pdf_file = tmp_path / "fig3_blind.pdf"
+    pdf_file.write_bytes(
+        b"%PDF-1.7\n1 0 obj\n<< /Author (Dr. Alice) /Creator (/home/alice/tex) >>\nendobj\n%%EOF\n"
+    )
+    audit = audit_figure_file(pdf_file, journal="ieee", column="double")
+    assert audit.overall_status == "FAIL"
+    assert audit.metadata_leaks >= 2
+
+    rc = main(["check", str(tmp_path), "--journal", "ieee", "--format", "json", "--fail-on", "fail"])
+    assert rc == 1
+    out = capsys.readouterr().out  # type: ignore[attr-defined]
+    parsed = json.loads(out)
+    assert len(parsed) == 1
+    assert parsed[0]["metadata_leaks"] >= 2
+

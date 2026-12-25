@@ -55,7 +55,7 @@ export function SettingsCliView({
         <div className="sample-list">
           <div className="sample-item">
             <div>
-              <strong>Flawed Draft (`fig2_draft_jet.png`)</strong>
+              <strong>Flawed Draft (<code>fig2_draft_jet.png</code>)</strong>
               <p className="muted-text">
                 640×400 px rainbow jet heatmap + isoluminant red/green series with injected Author & local path PNG
                 tEXt leaks.
@@ -73,7 +73,7 @@ export function SettingsCliView({
 
           <div className="sample-item">
             <div>
-              <strong>Publication-Ready (`fig4_clean_okabe_ito.png`)</strong>
+              <strong>Publication-Ready (<code>fig4_clean_okabe_ito.png</code>)</strong>
               <p className="muted-text">
                 1200×720 px (342 DPI at Nature single-column) Okabe-Ito + redundant dashed/marker encodings and zero
                 metadata leaks.
@@ -94,7 +94,7 @@ export function SettingsCliView({
       <section className="card settings-card">
         <div className="panel-title-row">
           <Terminal size={15} />
-          <h2>Python CLI & GitHub Action (`cli/`)</h2>
+          <h2>Python CLI &amp; GitHub Action (<code>cli/</code>)</h2>
         </div>
         <p className="muted-text">
           Run the exact same DPI, Viénot CVD, rainbow/jet, and double-blind metadata checks in your LaTeX repository CI:
