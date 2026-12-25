@@ -82,3 +82,19 @@ def test_cli_detects_pdf_leaks_type3_and_mediabox(tmp_path: Path, capsys: object
     assert len(parsed) == 1
     assert parsed[0]["metadata_leaks"] >= 2
 
+
+def test_p1_tiff_support_and_hairline_detection(tmp_path: Path) -> None:
+    tif = tmp_path / "micro_plot.tiff"
+    im = Image.new("RGB", (1400, 800), color=(255, 255, 255))
+    # Draw crisp 1px horizontal hairlines (at 1400px / 89mm = ~400 DPI -> 1px ~ 0.18 pt < 0.25 pt)
+    for y in range(40, 760, 20):
+        for x in range(100, 1300):
+            im.putpixel((x, y), (24, 24, 27))
+    im.save(tif, format="TIFF", tiffinfo={315: "Dr. Bob"})
+
+    audit = audit_figure_file(tif, journal="nature", column="single")
+    assert audit.dpi_status == "PASS"
+    assert audit.metadata_leaks >= 1
+    assert any("TIFF" in iss for iss in audit.issues)
+    assert main(["check", str(tif), "--journal", "nature", "--fail-on", "none"]) == 0
+

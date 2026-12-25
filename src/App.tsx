@@ -15,9 +15,10 @@ import { MetadataView } from './components/MetadataView';
 import { SettingsCliView } from './components/SettingsCliView';
 import { buildFigureAuditReport } from './lib/auditEngine';
 import { auditFigurePixels } from './lib/colorAudit';
-import { JOURNAL_PRESETS } from './lib/journalPresets';
+import { computeEffectiveDpi, JOURNAL_PRESETS } from './lib/journalPresets';
 import { isPdf, scanMetadata, scrubJpegLossless, scrubPngLossless } from './lib/metadataScrubber';
 import { generateCleanPublicationSample, generateFlawedJetSample } from './lib/sampleFigures';
+import { auditHairlineStrokes } from './lib/strokeAudit';
 import type { ColorAudit, ColumnLayout, JournalId, MetadataAudit } from './types/preflight';
 
 type ActiveTab = 'audit' | 'metadata' | 'settings';
@@ -226,18 +227,28 @@ export function App() {
 
   const batchReports = useMemo(
     () =>
-      batch.map((item) =>
-        buildFigureAuditReport({
+      batch.map((item) => {
+        const journal = JOURNAL_PRESETS[journalId];
+        const maxDim = 1600;
+        const scale = item.widthPx > 0 ? Math.min(1, maxDim / Math.max(item.widthPx, item.heightPx)) : 1;
+        const sw = Math.max(1, Math.round(item.widthPx * scale));
+        const sh = Math.max(1, Math.round(item.heightPx * scale));
+        const hairlineAudit =
+          item.rgba && item.widthPx > 0
+            ? auditHairlineStrokes(item.rgba, sw, sh, computeEffectiveDpi(item.widthPx, journal, column))
+            : null;
+        return buildFigureAuditReport({
           fileName: item.fileName,
           fileBytes: item.bytes.length,
           widthPx: item.widthPx,
           heightPx: item.heightPx,
-          journal: JOURNAL_PRESETS[journalId],
+          journal,
           column,
           colorAudit: item.colorAudit,
           metadataAudit: item.metadataAudit,
-        }),
-      ),
+          hairlineAudit,
+        });
+      }),
     [batch, journalId, column],
   );
 

@@ -9,6 +9,7 @@ import {
   scrubJpegLossless,
   scrubPngLossless,
 } from '../metadataScrubber';
+import { auditHairlineStrokes } from '../strokeAudit';
 
 // Minimal valid 1x1 PNG binary (IHDR + IDAT + IEND)
 const MINIMAL_PNG = new Uint8Array([
@@ -187,5 +188,24 @@ describe('auditEngine', () => {
     expect(report.criteria.some((c) => c.id === 'metadata' && c.status === 'fail')).toBe(true);
     const md = formatReportMarkdown(report);
     expect(md).toContain('# FigPreflight Audit — **FAIL**');
+  });
+
+  it('flags sub-0.25pt 1px hairlines via strokeAudit', () => {
+    const w = 100;
+    const h = 100;
+    const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+    // Draw isolated 1px horizontal dark hairlines every 10 rows
+    for (let y = 10; y < 90; y += 10) {
+      for (let x = 10; x < 90; x++) {
+        const idx = (y * w + x) * 4;
+        rgba[idx] = 20;
+        rgba[idx + 1] = 20;
+        rgba[idx + 2] = 20;
+        rgba[idx + 3] = 255;
+      }
+    }
+    const res = auditHairlineStrokes(rgba, w, h, 400); // 72/400 = 0.18 pt < 0.25 pt
+    expect(res.hasHairlineRisk).toBe(true);
+    expect(res.estimatedMinStrokePt).toBeLessThan(0.25);
   });
 });

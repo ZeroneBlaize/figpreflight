@@ -1,4 +1,5 @@
 import { computeEffectiveDpi } from './journalPresets';
+import type { HairlineAudit } from './strokeAudit';
 import type {
   ColorAudit,
   ColumnLayout,
@@ -17,8 +18,19 @@ export function buildFigureAuditReport(params: {
   column: ColumnLayout;
   colorAudit: ColorAudit | null;
   metadataAudit: MetadataAudit;
+  hairlineAudit?: HairlineAudit | null;
 }): FigureAuditReport {
-  const { fileName, fileBytes, widthPx, heightPx, journal, column, colorAudit, metadataAudit } = params;
+  const {
+    fileName,
+    fileBytes,
+    widthPx,
+    heightPx,
+    journal,
+    column,
+    colorAudit,
+    metadataAudit,
+    hairlineAudit,
+  } = params;
   const effectiveDpi = computeEffectiveDpi(widthPx, journal, column);
   const targetMm = column === 'single' ? journal.singleMm : journal.doubleMm;
   const criteria: CriterionResult[] = [];
@@ -181,6 +193,28 @@ export function buildFigureAuditReport(params: {
         summary: 'Luminance contrast holds in black-and-white print',
         detail: 'Distinct data hues preserve luminance separation under Rec. 709 grayscale conversion.',
       });
+    }
+    // 4b. Hairline Stroke-Weight Check (< 0.25 pt print risk)
+    if (hairlineAudit && hairlineAudit.estimatedMinStrokePt !== null) {
+      if (hairlineAudit.hasHairlineRisk) {
+        criteria.push({
+          id: 'hairline',
+          label: 'Hairline & Micro-Stroke Weight',
+          status: 'warn',
+          summary: `Ultra-thin 1px hairlines (~${hairlineAudit.estimatedMinStrokePt.toFixed(2)} pt at ${targetMm} mm, ${Math.round(hairlineAudit.thinStrokeRatio * 100)}% of ink)`,
+          detail:
+            'Fine 1-pixel strokes below 0.25 pt can drop out or break up on offset printing presses and scaled PDF proofs.',
+          fix: 'Set minimum line width >= 0.5 pt (`linewidth=0.75` in matplotlib / `linewidth=0.4` in ggplot2) and >= 6 pt axis tick labels.',
+        });
+      } else {
+        criteria.push({
+          id: 'hairline',
+          label: 'Hairline & Micro-Stroke Weight',
+          status: 'pass',
+          summary: `Stroke weights survive ${targetMm} mm print scaling cleanly`,
+          detail: 'No excessive sub-0.25 pt hairline stroke dropout risk detected.',
+        });
+      }
     }
   }
 

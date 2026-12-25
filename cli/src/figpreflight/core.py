@@ -264,11 +264,54 @@ def audit_figure_file(
         if dpi_status == "FAIL":
             issues.append(f"Low effective DPI: {eff_dpi:.1f} DPI at {target_mm} mm (min {min_dpi}).")
 
+        # Scan TIFF tags (Artist=315, ImageDescription=270, Software=305, Copyright=33432) for double-blind leaks
+        if file_path.suffix.lower() in {".tif", ".tiff"}:
+            tiff_tags = getattr(im, "tag_v2", {}) or {}
+            tag_names = {270: "ImageDescription", 305: "Software", 315: "Artist", 33432: "Copyright"}
+            for tag_id, label in tag_names.items():
+                val = tiff_tags.get(tag_id)
+                if val:
+                    sval = str(val).strip()[:240]
+                    is_leak = bool(LEAK_VALUE_RE.search(sval)) or label.lower() in IDENTITY_KEYS
+                    meta.append(MetadataItem("TIFF Tag", label, sval, is_leak))
+            leaks = sum(1 for m in meta if m.is_leak)
+            if leaks > 0 and not any("Double-blind leak" in i for i in issues):
+                issues.append(f"Double-blind leak: {leaks} identifying metadata tag(s) found in TIFF.")
+
         # Downsample copy for fast deterministic color audit
         thumb = im.convert("RGB")
         thumb.thumbnail((320, 320))
         raw_rgb = thumb.tobytes()
         pixels = [(raw_rgb[k], raw_rgb[k + 1], raw_rgb[k + 2]) for k in range(0, len(raw_rgb), 3)]
+        tw, th = thumb.size
+
+    # Hairline stroke heuristic on sampled grid (flags ultra-thin < 0.25 pt 1px strokes)
+    hairline_warn = False
+    if eff_dpi > 288.0 and tw >= 4 and th >= 4:
+        ink = 0
+        thin = 0
+        for yy in range(1, th - 1):
+            for xx in range(1, tw - 1):
+                r, g, b = pixels[yy * tw + xx]
+                if 0.299 * r + 0.587 * g + 0.114 * b >= 232:
+                    continue
+                ink += 1
+                lr, lg, lb = pixels[yy * tw + (xx - 1)]
+                rr, rg, rb = pixels[yy * tw + (xx + 1)]
+                ur, ug, ub = pixels[(yy - 1) * tw + xx]
+                dr, dg, db = pixels[(yy + 1) * tw + xx]
+                l_ink = 0.299 * lr + 0.587 * lg + 0.114 * lb < 232
+                r_ink = 0.299 * rr + 0.587 * rg + 0.114 * rb < 232
+                u_ink = 0.299 * ur + 0.587 * ug + 0.114 * ub < 232
+                d_ink = 0.299 * dr + 0.587 * dg + 0.114 * db < 232
+                if (not l_ink and not r_ink) or (not u_ink and not d_ink):
+                    thin += 1
+        if ink >= 25 and (thin / ink) >= 0.35:
+            hairline_warn = True
+            issues.append(
+                f"Hairline stroke warning: {round((thin / ink) * 100)}% 1px thin strokes "
+                f"(~{72.0 / eff_dpi:.2f} pt < 0.25 pt floor)."
+            )
 
     sat_count = 0
     bands = {"red": 0, "yellow": 0, "green": 0, "cyan": 0, "blue": 0}
@@ -346,7 +389,7 @@ def audit_figure_file(
         issues.append(f"{cvd_collapsed} color pair(s) collapse under simulated deuteranopia.")
 
     has_fail = dpi_status == "FAIL" or uses_jet or cvd_collapsed > 0 or leaks > 0
-    has_warn = not has_fail and len(meta) > 0
+    has_warn = not has_fail and (len(meta) > 0 or hairline_warn)
     overall = "FAIL" if has_fail else ("WARN" if has_warn else "PASS")
 
     return FigureAudit(

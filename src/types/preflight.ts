@@ -82,7 +82,7 @@ export interface ColorAudit {
 }
 
 export interface CriterionResult {
-  id: 'dpi' | 'colormap' | 'cvd' | 'grayscale' | 'metadata' | 'format' | 'pdf_fonts';
+  id: 'dpi' | 'colormap' | 'cvd' | 'grayscale' | 'metadata' | 'format' | 'pdf_fonts' | 'hairline';
   label: string;
   status: CheckStatus;
   summary: string;

@@ -7,7 +7,7 @@ from pathlib import Path
 from figpreflight import __version__
 from figpreflight.core import JOURNAL_SPECS, audit_figure_file, scrub_png_bytes
 
-_SUPPORTED_EXTS = {".png", ".jpg", ".jpeg", ".pdf"}
+_SUPPORTED_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".pdf"}
 
 
 def _collect_targets(target: Path) -> list[Path]:
