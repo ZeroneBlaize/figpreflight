@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "figpreflight"
+version = "0.1.0"
+description = "Scientific figure preflight CLI: journal column-width DPI, colorblind/grayscale contrast collapse, jet/rainbow detector, and lossless double-blind metadata scrubber."
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Sahil Deshpande", email = "zeroneblaize+github@gmail.com" }]
+dependencies = ["pillow>=10.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.10"]
+
+[project.scripts]
+figpreflight = "figpreflight.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

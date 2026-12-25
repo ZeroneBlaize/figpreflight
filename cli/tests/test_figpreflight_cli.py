@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from PIL import Image, PngImagePlugin
+
+from figpreflight.cli import main
+from figpreflight.core import audit_figure_file, scan_binary_metadata, scrub_png_bytes
+
+
+def test_cli_detects_low_dpi_jet_and_leaks_then_scrubs_cleanly(tmp_path: Path) -> None:
+    fig = tmp_path / "draft.png"
+    im = Image.new("RGB", (600, 300), color=(255, 255, 255))
+    swatches = [(220, 30, 30), (240, 220, 20), (35, 175, 55), (20, 210, 225), (25, 65, 225)]
+    for idx, rgb in enumerate(swatches):
+        for x in range(idx * 100, (idx + 1) * 100):
+            for y in range(50, 250):
+                im.putpixel((x, y), rgb)
+
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Author", "Dr. Jane Doe")
+    info.add_text("Source", "/Users/jdoe/lab/plot.py")
+    im.save(fig, pnginfo=info)
+
+    audit = audit_figure_file(fig, journal="nature", column="single")
+    assert audit.overall_status == "FAIL"
+    assert audit.dpi_status == "FAIL"
+    assert audit.uses_rainbow_or_jet is True
+    assert audit.metadata_leaks == 2
+
+    # CLI check exits 1 on fail
+    assert main(["check", str(fig), "--journal", "nature", "--fail-on", "fail"]) == 1
+
+    # Lossless scrub strips all metadata while keeping image readable & exact same dimensions
+    scrubbed = tmp_path / "clean.png"
+    assert main(["scrub", str(fig), "--out", str(scrubbed)]) == 0
+    assert scan_binary_metadata(scrubbed.read_bytes()) == []
+    with Image.open(scrubbed) as out_im:
+        assert out_im.size == (600, 300)
+
+
+def test_clean_high_dpi_okabe_ito_passes(tmp_path: Path) -> None:
+    fig = tmp_path / "clean.png"
+    im = Image.new("RGB", (1100, 600), color=(255, 255, 255))
+    for x in range(100, 400):
+        for y in range(100, 400):
+            im.putpixel((x, y), (0, 114, 178))  # Okabe-Ito blue
+    for x in range(500, 800):
+        for y in range(100, 400):
+            im.putpixel((x, y), (230, 159, 0))  # Okabe-Ito orange
+    im.save(fig)
+
+    # Ensure zero metadata
+    fig.write_bytes(scrub_png_bytes(fig.read_bytes()))
+    audit = audit_figure_file(fig, journal="nature", column="single")
+    assert audit.overall_status == "PASS"
+    assert audit.dpi_status == "PASS"
+    assert audit.uses_rainbow_or_jet is False
+    assert audit.cvd_collapsed_pairs == 0
+    assert audit.metadata_leaks == 0
+    assert main(["check", str(fig), "--journal", "nature", "--fail-on", "fail"]) == 0
