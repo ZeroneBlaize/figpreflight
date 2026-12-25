@@ -61,18 +61,21 @@ def test_clean_high_dpi_okabe_ito_passes(tmp_path: Path) -> None:
     assert main(["check", str(fig), "--journal", "nature", "--fail-on", "fail"]) == 0
 
 
-def test_cli_detects_pdf_leaks_and_directory_json_output(tmp_path: Path, capsys: object) -> None:
+def test_cli_detects_pdf_leaks_type3_and_mediabox(tmp_path: Path, capsys: object) -> None:
     import json
 
     pdf_file = tmp_path / "fig3_blind.pdf"
     pdf_file.write_bytes(
-        b"%PDF-1.7\n1 0 obj\n<< /Author (Dr. Alice) /Creator (/home/alice/tex) >>\nendobj\n%%EOF\n"
+        b"%PDF-1.7\n1 0 obj\n<< /Author (Dr. Alice) /Creator (/home/alice/tex) "
+        b"/MediaBox [0 0 800 500] /Subtype /Type3 >>\nendobj\n%%EOF\n"
     )
-    audit = audit_figure_file(pdf_file, journal="ieee", column="double")
+    audit = audit_figure_file(pdf_file, journal="science", column="single")
     assert audit.overall_status == "FAIL"
     assert audit.metadata_leaks >= 2
+    assert any("Type 3" in iss for iss in audit.issues)
+    assert any("MediaBox" in iss for iss in audit.issues)
 
-    rc = main(["check", str(tmp_path), "--journal", "ieee", "--format", "json", "--fail-on", "fail"])
+    rc = main(["check", str(tmp_path), "--journal", "science", "--format", "json", "--fail-on", "fail"])
     assert rc == 1
     out = capsys.readouterr().out  # type: ignore[attr-defined]
     parsed = json.loads(out)

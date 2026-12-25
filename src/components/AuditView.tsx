@@ -1,13 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Code2,
   Columns2,
+  Copy,
   Eye,
   Info,
   Upload,
   XCircle,
 } from 'lucide-react';
+import { generateFixSnippets } from '../lib/auditEngine';
 import { rgbToHex, simulateImageData } from '../lib/colorAudit';
 import { JOURNAL_PRESETS } from '../lib/journalPresets';
 import type {
@@ -24,7 +28,7 @@ interface AuditViewProps {
   column: ColumnLayout;
   onChangeJournal: (id: JournalId) => void;
   onChangeColumn: (col: ColumnLayout) => void;
-  onDropFile: (file: File) => void;
+  onDropFiles: (files: File[]) => void;
   onGoScrub: () => void;
 }
 
@@ -58,12 +62,16 @@ export function AuditView({
   column,
   onChangeJournal,
   onChangeColumn,
-  onDropFile,
+  onDropFiles,
   onGoScrub,
 }: AuditViewProps) {
   const [visionMode, setVisionMode] = useState<VisionMode>('deuteranopia');
   const [splitCompare, setSplitCompare] = useState(true);
   const [dragOver, setDragOver] = useState(false);
+  const [snippetLang, setSnippetLang] = useState<'matplotlib' | 'ggplot2'>('matplotlib');
+  const [copiedFix, setCopiedFix] = useState(false);
+
+  const fixSnippets = useMemo(() => (report ? generateFixSnippets(report) : null), [report]);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -78,8 +86,8 @@ export function AuditView({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const f = e.dataTransfer.files[0];
-    if (f) onDropFile(f);
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) onDropFiles(files);
   };
 
   return (
@@ -278,6 +286,50 @@ export function AuditView({
                   )}
                 </article>
               ))}
+            </div>
+          )}
+
+          {fixSnippets && (
+            <div className="fix-snippet-box">
+              <div className="fix-snippet-head">
+                <div className="panel-title-row">
+                  <Code2 size={14} />
+                  <strong>1-Click Export Fix Snippet</strong>
+                </div>
+                <div className="sim-controls">
+                  <div className="segmented-mini" role="group" aria-label="Snippet language">
+                    <button
+                      type="button"
+                      className={snippetLang === 'matplotlib' ? 'active' : ''}
+                      onClick={() => setSnippetLang('matplotlib')}
+                    >
+                      matplotlib
+                    </button>
+                    <button
+                      type="button"
+                      className={snippetLang === 'ggplot2' ? 'active' : ''}
+                      onClick={() => setSnippetLang('ggplot2')}
+                    >
+                      ggplot2
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(fixSnippets[snippetLang]);
+                      setCopiedFix(true);
+                      window.setTimeout(() => setCopiedFix(false), 1600);
+                    }}
+                  >
+                    {copiedFix ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedFix ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+              <pre className="fix-snippet-pre">
+                <code>{fixSnippets[snippetLang]}</code>
+              </pre>
             </div>
           )}
         </section>

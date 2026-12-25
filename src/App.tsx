@@ -16,7 +16,7 @@ import { SettingsCliView } from './components/SettingsCliView';
 import { buildFigureAuditReport } from './lib/auditEngine';
 import { auditFigurePixels } from './lib/colorAudit';
 import { JOURNAL_PRESETS } from './lib/journalPresets';
-import { isPdf, scanMetadata } from './lib/metadataScrubber';
+import { isPdf, scanMetadata, scrubJpegLossless, scrubPngLossless } from './lib/metadataScrubber';
 import { generateCleanPublicationSample, generateFlawedJetSample } from './lib/sampleFigures';
 import type { ColorAudit, ColumnLayout, JournalId, MetadataAudit } from './types/preflight';
 
@@ -77,9 +77,12 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('audit');
   const [journalId, setJournalId] = useState<JournalId>('nature');
   const [column, setColumn] = useState<ColumnLayout>('single');
-  const [loaded, setLoaded] = useState<LoadedFigure | null>(null);
+  const [batch, setBatch] = useState<LoadedFigure[]>([]);
+  const [activeIndex, setActiveIndex] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loaded = batch[activeIndex] ?? null;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -90,40 +93,105 @@ export function App() {
     }
   }, [theme]);
 
-  const loadBytes = useCallback(async (bytes: Uint8Array, fileName: string) => {
-    try {
-      const metadataAudit = scanMetadata(bytes);
-      if (isPdf(bytes)) {
-        setLoaded({
-          fileName,
-          bytes,
-          widthPx: 0,
-          heightPx: 0,
-          rgba: null,
-          colorAudit: null,
-          metadataAudit,
-        });
-        setErrorMsg(null);
-        return;
-      }
-
-      const mime = metadataAudit.fileFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
-      const decoded = await decodeRasterPixels(bytes, mime);
-      const colorAudit = auditFigurePixels(decoded.rgba);
-      setLoaded({
+  const decodeSingleFigure = useCallback(async (bytes: Uint8Array, fileName: string): Promise<LoadedFigure> => {
+    const metadataAudit = scanMetadata(bytes);
+    if (isPdf(bytes)) {
+      return {
         fileName,
         bytes,
-        widthPx: decoded.width,
-        heightPx: decoded.height,
-        rgba: decoded.rgba,
-        colorAudit,
+        widthPx: 0,
+        heightPx: 0,
+        rgba: null,
+        colorAudit: null,
         metadataAudit,
-      });
+      };
+    }
+    const mime = metadataAudit.fileFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const decoded = await decodeRasterPixels(bytes, mime);
+    const colorAudit = auditFigurePixels(decoded.rgba);
+    return {
+      fileName,
+      bytes,
+      widthPx: decoded.width,
+      heightPx: decoded.height,
+      rgba: decoded.rgba,
+      colorAudit,
+      metadataAudit,
+    };
+  }, []);
+
+  const loadBytes = useCallback(
+    async (bytes: Uint8Array, fileName: string, replaceActiveOnly = false) => {
+      try {
+        const fig = await decodeSingleFigure(bytes, fileName);
+        if (replaceActiveOnly) {
+          setBatch((prev) => prev.map((item, idx) => (idx === activeIndex ? fig : item)));
+        } else {
+          setBatch([fig]);
+          setActiveIndex(0);
+        }
+        setErrorMsg(null);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to inspect file.');
+      }
+    },
+    [decodeSingleFigure, activeIndex],
+  );
+
+  const handleFilesSelected = async (files: File[]) => {
+    const valid = files.filter((f) => f.size <= 40 * 1024 * 1024);
+    if (valid.length === 0) {
+      setErrorMsg('No supported files within 40 MB browser safety cap.');
+      return;
+    }
+    try {
+      const parsed: LoadedFigure[] = [];
+      for (const f of valid) {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        parsed.push(await decodeSingleFigure(bytes, f.name));
+      }
+      setBatch(parsed);
+      setActiveIndex(0);
+      setActiveTab('audit');
       setErrorMsg(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to inspect file.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to inspect dropped files.');
     }
-  }, []);
+  };
+
+  const handleScrubAllBatch = async () => {
+    let scrubbedCount = 0;
+    const updated: LoadedFigure[] = [];
+    for (const item of batch) {
+      if (item.metadataAudit.canLosslessScrub) {
+        const cleanBytes =
+          item.metadataAudit.fileFormat === 'jpeg'
+            ? scrubJpegLossless(item.bytes)
+            : scrubPngLossless(item.bytes);
+        const outName = item.fileName.replace(/(\.[^.]+)$/, '_blind$1');
+        const copy = new Uint8Array(cleanBytes.length);
+        copy.set(cleanBytes);
+        const blob = new Blob([copy], {
+          type: item.metadataAudit.fileFormat === 'jpeg' ? 'image/jpeg' : 'image/png',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = outName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        updated.push(await decodeSingleFigure(cleanBytes, outName));
+        scrubbedCount += 1;
+      } else {
+        updated.push(item);
+      }
+    }
+    if (scrubbedCount > 0) {
+      setBatch(updated);
+    }
+  };
 
   const handleLoadSample = useCallback(
     async (id: 'jet-draft' | 'clean-okabe') => {
@@ -156,29 +224,24 @@ export function App() {
     void handleLoadSample('jet-draft');
   }, [handleLoadSample]);
 
-  const handleFileSelected = async (file: File) => {
-    if (file.size > 40 * 1024 * 1024) {
-      setErrorMsg('File exceeds 40 MB browser safety cap.');
-      return;
-    }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    await loadBytes(bytes, file.name);
-    setActiveTab('audit');
-  };
+  const batchReports = useMemo(
+    () =>
+      batch.map((item) =>
+        buildFigureAuditReport({
+          fileName: item.fileName,
+          fileBytes: item.bytes.length,
+          widthPx: item.widthPx,
+          heightPx: item.heightPx,
+          journal: JOURNAL_PRESETS[journalId],
+          column,
+          colorAudit: item.colorAudit,
+          metadataAudit: item.metadataAudit,
+        }),
+      ),
+    [batch, journalId, column],
+  );
 
-  const report = useMemo(() => {
-    if (!loaded) return null;
-    return buildFigureAuditReport({
-      fileName: loaded.fileName,
-      fileBytes: loaded.bytes.length,
-      widthPx: loaded.widthPx,
-      heightPx: loaded.heightPx,
-      journal: JOURNAL_PRESETS[journalId],
-      column,
-      colorAudit: loaded.colorAudit,
-      metadataAudit: loaded.metadataAudit,
-    });
-  }, [loaded, journalId, column]);
+  const report = batchReports[activeIndex] ?? null;
 
   const imageBitmap = useMemo(() => {
     if (!loaded || !loaded.rgba) return null;
@@ -249,11 +312,12 @@ export function App() {
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept=".png,.jpg,.jpeg,.pdf"
             hidden
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleFileSelected(f);
+              const files = Array.from(e.target.files ?? []);
+              if (files.length > 0) void handleFilesSelected(files);
               e.target.value = '';
             }}
           />
@@ -261,10 +325,10 @@ export function App() {
             type="button"
             className="btn small open-btn"
             onClick={() => fileInputRef.current?.click()}
-            title="Open figure (PNG, JPEG, or PDF)"
-            aria-label="Open figure file"
+            title="Open one or multiple figures (PNG, JPEG, or PDF)"
+            aria-label="Open figure files"
           >
-            <Upload size={14} /> <span className="hide-xs">Open Figure</span>
+            <Upload size={14} /> <span className="hide-xs">Open Figure(s)</span>
           </button>
           <button
             type="button"
@@ -288,6 +352,28 @@ export function App() {
       )}
 
       <main className="main-content">
+        {batch.length > 1 && (
+          <div className="batch-strip" aria-label="Manuscript batch figures">
+            <div className="batch-chips">
+              {batchReports.map((rep, idx) => (
+                <button
+                  key={`${rep.fileName}-${idx}`}
+                  type="button"
+                  className={`batch-chip ${idx === activeIndex ? 'active' : ''}`}
+                  onClick={() => setActiveIndex(idx)}
+                >
+                  <span className={`batch-dot ${rep.overallStatus.toLowerCase()}`} />
+                  <span>{rep.fileName}</span>
+                  <span className="mono-small">{rep.overallStatus}</span>
+                </button>
+              ))}
+            </div>
+            <button type="button" className="btn small primary" onClick={() => void handleScrubAllBatch()}>
+              Scrub All Blind-Safe ({batch.filter((b) => b.metadataAudit.canLosslessScrub).length})
+            </button>
+          </div>
+        )}
+
         {activeTab === 'audit' && (
           <AuditView
             report={report}
@@ -296,7 +382,7 @@ export function App() {
             column={column}
             onChangeJournal={setJournalId}
             onChangeColumn={setColumn}
-            onDropFile={(f) => void handleFileSelected(f)}
+            onDropFiles={(files) => void handleFilesSelected(files)}
             onGoScrub={() => setActiveTab('metadata')}
           />
         )}
@@ -305,7 +391,7 @@ export function App() {
           <MetadataView
             report={report}
             rawBytes={loaded?.bytes ?? null}
-            onReplaceScrubbedBytes={(cleanBytes, newName) => void loadBytes(cleanBytes, newName)}
+            onReplaceScrubbedBytes={(cleanBytes, newName) => void loadBytes(cleanBytes, newName, true)}
           />
         )}
 

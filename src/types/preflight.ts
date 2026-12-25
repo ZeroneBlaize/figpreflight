@@ -1,4 +1,13 @@
-export type JournalId = 'nature' | 'ieee' | 'elsevier' | 'agu' | 'neurips';
+export type JournalId =
+  | 'nature'
+  | 'science'
+  | 'cell'
+  | 'ieee'
+  | 'elsevier'
+  | 'springer'
+  | 'plos'
+  | 'agu'
+  | 'neurips';
 export type ColumnLayout = 'single' | 'double';
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'info';
 export type VisionMode = 'normal' | 'deuteranopia' | 'protanopia' | 'tritanopia' | 'grayscale';
@@ -21,6 +30,13 @@ export interface MetadataEntry {
   reason?: string;
 }
 
+export interface PdfVectorInfo {
+  widthMm: number | null;
+  heightMm: number | null;
+  hasType3Fonts: boolean;
+  type3FontCount: number;
+}
+
 export interface MetadataAudit {
   fileFormat: 'png' | 'jpeg' | 'pdf' | 'other';
   entries: MetadataEntry[];
@@ -28,6 +44,7 @@ export interface MetadataAudit {
   embeddedDpiX: number | null;
   embeddedDpiY: number | null;
   canLosslessScrub: boolean;
+  pdfInfo?: PdfVectorInfo;
 }
 
 export interface RgbColor {
@@ -65,7 +82,7 @@ export interface ColorAudit {
 }
 
 export interface CriterionResult {
-  id: 'dpi' | 'colormap' | 'cvd' | 'grayscale' | 'metadata' | 'format';
+  id: 'dpi' | 'colormap' | 'cvd' | 'grayscale' | 'metadata' | 'format' | 'pdf_fonts';
   label: string;
   status: CheckStatus;
   summary: string;

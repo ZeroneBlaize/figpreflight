@@ -792,3 +792,96 @@ body,
     max-width: 190px;
   }
 }
+
+/* Batch Manuscript Queue & Auto-Fix Snippet Box */
+.batch-strip {
+  max-width: 1200px;
+  margin: 0 auto 14px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.batch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.batch-chip.active {
+  border-color: var(--text);
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.batch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.batch-dot.pass {
+  background: var(--ok, #15803d);
+}
+
+.batch-dot.warn {
+  background: var(--warn, #d97706);
+}
+
+.batch-dot.fail {
+  background: var(--danger, #dc2626);
+}
+
+.scorecard-panel {
+  min-width: 0;
+}
+
+.fix-snippet-box {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fix-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.fix-snippet-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-alt);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  max-width: 100%;
+  overflow-x: auto;
+  line-height: 1.5;
+}

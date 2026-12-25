@@ -30,8 +30,12 @@ LEAK_VALUE_RE = re.compile(
 
 JOURNAL_SPECS: dict[str, tuple[str, float, float, int]] = {
     "nature": ("Nature Portfolio", 89.0, 183.0, 300),
+    "science": ("Science / Science Advances", 57.0, 121.0, 300),
+    "cell": ("Cell Press", 85.0, 174.0, 300),
     "ieee": ("IEEE Transactions", 88.9, 181.6, 300),
     "elsevier": ("Elsevier", 90.0, 190.0, 300),
+    "springer": ("Springer Nature / LNCS", 84.0, 174.0, 300),
+    "plos": ("PLOS ONE / PLOS Biology", 83.0, 173.5, 300),
     "agu": ("AGU / Copernicus", 85.0, 175.0, 300),
     "neurips": ("NeurIPS / ICML", 69.8, 139.7, 300),
 }
@@ -209,13 +213,38 @@ def audit_figure_file(
         issues.append(f"Double-blind leak: {leaks} identifying metadata chunk(s) found.")
 
     if raw.startswith(b"%PDF-"):
-        status = "FAIL" if leaks > 0 else ("WARN" if meta else "PASS")
+        text = raw[:600_000].decode("latin-1", errors="replace")
+        _, single_mm, double_mm, _ = JOURNAL_SPECS[journal]
+        target_mm = single_mm if column == "single" else double_mm
+        type3_count = len(re.findall(r"/Subtype\s*/Type3\b", text))
+        if type3_count > 0:
+            issues.append(
+                f"Type 3 bitmap font detected ({type3_count} font object(s)); set pdf.fonttype=42."
+            )
+        mb = re.search(
+            r"/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]",
+            text,
+        )
+        dpi_stat = "INFO"
+        if mb:
+            w_mm = abs(float(mb.group(3)) - float(mb.group(1))) * 25.4 / 72.0
+            h_mm = abs(float(mb.group(4)) - float(mb.group(2))) * 25.4 / 72.0
+            ratio = w_mm / target_mm if target_mm > 0 else 1.0
+            if ratio > 1.2 or ratio < 0.7:
+                dpi_stat = "WARN"
+                issues.append(
+                    f"PDF MediaBox {w_mm:.1f}x{h_mm:.1f} mm mismatches {target_mm} mm ({column}-col)."
+                )
+            else:
+                dpi_stat = "PASS"
+        has_pdf_fail = leaks > 0 or type3_count > 0
+        status = "FAIL" if has_pdf_fail else ("WARN" if (meta or dpi_stat == "WARN") else "PASS")
         return FigureAudit(
             path=str(file_path),
             width_px=0,
             height_px=0,
             effective_dpi=0.0,
-            dpi_status="INFO",
+            dpi_status=dpi_stat,
             jet_risk_score=0,
             uses_rainbow_or_jet=False,
             cvd_collapsed_pairs=0,

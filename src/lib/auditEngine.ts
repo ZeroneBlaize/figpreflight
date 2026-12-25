@@ -23,15 +23,57 @@ export function buildFigureAuditReport(params: {
   const targetMm = column === 'single' ? journal.singleMm : journal.doubleMm;
   const criteria: CriterionResult[] = [];
 
-  // 1. Resolution / Effective DPI
+  // 1. Resolution / Effective DPI (or PDF MediaBox physical mm dimensions)
   if (widthPx === 0) {
-    criteria.push({
-      id: 'dpi',
-      label: 'Resolution & Column DPI',
-      status: 'info',
-      summary: 'Vector/PDF dimensions not rasterized',
-      detail: 'Vector PDFs scale losslessly; verify embedded raster subplots are >= 300 DPI.',
-    });
+    const pdf = metadataAudit.pdfInfo;
+    if (pdf && pdf.widthMm !== null && pdf.heightMm !== null) {
+      const ratio = pdf.widthMm / targetMm;
+      if (ratio > 1.2 || ratio < 0.7) {
+        criteria.push({
+          id: 'dpi',
+          label: 'PDF Physical Width (MediaBox)',
+          status: 'warn',
+          summary: `PDF is ${pdf.widthMm} × ${pdf.heightMm} mm vs. ${targetMm} mm target (${column}-col)`,
+          detail: `Scaling a ${pdf.widthMm} mm vector PDF to ${targetMm} mm (${Math.round((1 / ratio) * 100)}%) shrinks or inflates label font sizes disproportionately.`,
+          fix: `Export at exact ${targetMm} mm (${(targetMm / 25.4).toFixed(2)} in) canvas width so 7–8 pt typography prints true to size.`,
+        });
+      } else {
+        criteria.push({
+          id: 'dpi',
+          label: 'PDF Physical Width (MediaBox)',
+          status: 'pass',
+          summary: `PDF MediaBox ${pdf.widthMm} × ${pdf.heightMm} mm matches ${targetMm} mm (${column}-col)`,
+          detail: 'Physical vector artboard aligns closely with target journal column dimensions.',
+        });
+      }
+    } else {
+      criteria.push({
+        id: 'dpi',
+        label: 'Resolution & Column DPI',
+        status: 'info',
+        summary: 'Vector/PDF dimensions not rasterized',
+        detail: 'Vector PDFs scale losslessly; verify embedded raster subplots are >= 300 DPI.',
+      });
+    }
+
+    if (pdf?.hasType3Fonts) {
+      criteria.push({
+        id: 'pdf_fonts',
+        label: 'PDF Font Embedding (Type 3 Check)',
+        status: 'fail',
+        summary: `Detected ${pdf.type3FontCount} Type 3 bitmap font(s) — rejected by IEEE / Nature / Springer portals`,
+        detail: 'Type 3 fonts rasterize glyphs into bitmaps and trigger automated production-desk rejections.',
+        fix: 'In Matplotlib set `plt.rcParams["pdf.fonttype"] = 42` and `plt.rcParams["ps.fonttype"] = 42` before saving.',
+      });
+    } else if (metadataAudit.fileFormat === 'pdf') {
+      criteria.push({
+        id: 'pdf_fonts',
+        label: 'PDF Font Embedding (Type 3 Check)',
+        status: 'pass',
+        summary: 'No Type 3 bitmap fonts detected in PDF stream',
+        detail: 'No `/Subtype /Type3` font objects found.',
+      });
+    }
   } else if (effectiveDpi < journal.minHalftoneDpi) {
     const neededPx = Math.ceil((targetMm / 25.4) * journal.minHalftoneDpi);
     criteria.push({
@@ -221,6 +263,67 @@ export function buildFigureAuditReport(params: {
     criteria,
     colorAudit,
     metadataAudit,
+  };
+}
+
+export function generateFixSnippets(report: FigureAuditReport): {
+  matplotlib: string;
+  ggplot2: string;
+} {
+  const targetMm = report.column === 'single' ? report.journal.singleMm : report.journal.doubleMm;
+  const widthIn = (targetMm / 25.4).toFixed(2);
+  const heightIn = ((targetMm * 0.68) / 25.4).toFixed(2);
+  const hasCvdOrJet = report.criteria.some(
+    (c) => (c.id === 'colormap' || c.id === 'cvd') && c.status !== 'pass',
+  );
+  const hasPdfType3 = report.criteria.some((c) => c.id === 'pdf_fonts' && c.status === 'fail');
+
+  const pyLines = [
+    `# Target: ${report.journal.name} (${report.column}-column = ${targetMm} mm)`,
+    'import matplotlib.pyplot as plt',
+    '',
+    'plt.rcParams.update({',
+    '    "font.family": "sans-serif",',
+    '    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],',
+    '    "font.size": 8,',
+    ...(hasPdfType3 || report.metadataAudit.fileFormat === 'pdf'
+      ? ['    "pdf.fonttype": 42,  # TrueType embedding (no Type 3 bitmaps)', '    "ps.fonttype": 42,']
+      : ['    "pdf.fonttype": 42,']),
+    ...(hasCvdOrJet
+      ? ['    "image.cmap": "viridis",  # CVD-safe sequential map (replace jet)']
+      : []),
+    '})',
+    ...(hasCvdOrJet
+      ? ['OKABE_ITO = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]']
+      : []),
+    `fig, ax = plt.subplots(figsize=(${widthIn}, ${heightIn}), dpi=600)`,
+    'fig.savefig(',
+    '    "figure_clean.png",',
+    '    dpi=600,',
+    '    bbox_inches="tight",',
+    '    metadata={"Author": None, "Creator": None, "Software": None},',
+    ')',
+  ];
+
+  const rLines = [
+    `# Target: ${report.journal.name} (${report.column}-column = ${targetMm} mm)`,
+    'library(ggplot2)',
+    ...(hasCvdOrJet
+      ? ['# Add CVD-safe palette: scale_color_viridis_d() or Okabe-Ito manual values']
+      : []),
+    'ggsave(',
+    '  "figure_clean.png",',
+    '  plot = last_plot(),',
+    `  width = ${targetMm},`,
+    `  height = ${Math.round(targetMm * 0.68)},`,
+    '  units = "mm",',
+    '  dpi = 600',
+    ')',
+  ];
+
+  return {
+    matplotlib: pyLines.join('\n'),
+    ggplot2: rLines.join('\n'),
   };
 }
 

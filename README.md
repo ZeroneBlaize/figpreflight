@@ -14,10 +14,10 @@ Everything runs 100% locally — zero server uploads, zero API keys, and zero ri
 
 ## What FigPreflight Audits
 
-1. **Journal Column-Width Effective DPI:** Calculates true printed DPI against **Nature Portfolio** (`89 / 183 mm`), **IEEE** (`88.9 / 181.6 mm`), **Elsevier** (`90 / 190 mm`), **AGU / Copernicus** (`85 / 175 mm`), and **NeurIPS / ICML** (`69.8 / 139.7 mm`), flagging figures below the `300 DPI` minimum and noting exact pixel dimensions needed.
+1. **Journal Column-Width Effective DPI & PDF `/MediaBox` / Type 3 Fonts:** Calculates true printed DPI (and parses raw PDF `/MediaBox` physical mm dimensions + `/Subtype /Type3` bitmap font rejections) against **9 major journal specs**: **Nature Portfolio**, **Science**, **Cell Press**, **IEEE**, **Elsevier**, **Springer**, **PLOS**, **AGU / Copernicus**, and **NeurIPS / ICML**.
 2. **Quantitative Colorblind (CVD) & Grayscale Contrast Collapse:** Applies linearized **Viénot, Brettel & Mollon (1999)** dichromacy matrices (**Deuteranopia**, **Protanopia**, **Tritanopia**) and **ITU-R BT.709** grayscale luminance, filters out white-blended anti-aliasing stroke fringes, and computes pairwise **CIELAB ΔE76** distances across dominant data hues — catching pairs that look distinct in normal vision (`ΔE ≥ 28`) but merge under colorblindness (`ΔE < 16`) or B&W print (`ΔE < 10`).
-3. **Rainbow / `jet` & Red-Green Hazard Detector:** Analyzes saturated hue-band coverage across red, yellow, green, cyan, and blue to flag non-uniform `jet`/`rainbow` maps and recommend perceptually uniform palettes (`viridis`, `cividis`, `cmocean`, Okabe-Ito).
-4. **Double-Blind Metadata Scanner & Lossless Binary Scrubber:** Parses raw PNG chunks (`tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `pHYs`), JPEG segments (`APP1`, `APP13`, `COM`), and PDF `/Info` streams. Losslessly strips ancillary metadata from PNG and JPEG binaries without re-encoding image pixel streams.
+3. **Rainbow / `jet` Detector & 1-Click `matplotlib`/`ggplot2` Fix Generator:** Flags non-uniform `jet`/`rainbow` maps and generates copyable `matplotlib` Python and `ggplot2` R export fix code tailored to the selected journal width, `pdf.fonttype = 42`, CVD-safe palettes, and metadata stripping.
+4. **Multi-Figure Batch Audit & Lossless Double-Blind Scrubber:** Drop 1 or an entire manuscript folder of figures (`PNG`, `JPEG`, `PDF`) to inspect every figure in a unified queue and losslessly strip PNG/JPEG ancillary metadata chunks in one click without re-encoding image pixels.
 
 ---
 

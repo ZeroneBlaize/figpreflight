@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildFigureAuditReport, formatReportMarkdown } from '../auditEngine';
+import { buildFigureAuditReport, formatReportMarkdown, generateFixSnippets } from '../auditEngine';
 import { auditFigurePixels, deltaE76, simulateRgb } from '../colorAudit';
 import { computeEffectiveDpi, JOURNAL_PRESETS } from '../journalPresets';
 import {
@@ -138,13 +138,33 @@ describe('metadataScrubber', () => {
     expect(after.leakCount).toBe(0);
   });
 
-  it('detects author and local path leaks in PDF metadata headers', () => {
+  it('detects author, local path leaks, /MediaBox mm dimensions, and Type 3 bitmap fonts in PDF', () => {
     const pdfBytes = new TextEncoder().encode(
-      '%PDF-1.7\n1 0 obj\n<< /Author (Sahil Researcher) /Creator (/Users/researcher/latex) >>\nendobj\n%%EOF\n',
+      '%PDF-1.7\n1 0 obj\n<< /Author (Jane Researcher) /Creator (/Users/researcher/latex) /MediaBox [0 0 800 500] /Subtype /Type3 >>\nendobj\n%%EOF\n',
     );
     const scan = scanMetadata(pdfBytes);
     expect(scan.fileFormat).toBe('pdf');
     expect(scan.leakCount).toBeGreaterThanOrEqual(2);
+    expect(scan.pdfInfo?.widthMm).toBeCloseTo(282.2, 0);
+    expect(scan.pdfInfo?.hasType3Fonts).toBe(true);
+
+    const rep = buildFigureAuditReport({
+      fileName: 'fig_vector.pdf',
+      fileBytes: pdfBytes.length,
+      widthPx: 0,
+      heightPx: 0,
+      journal: JOURNAL_PRESETS.science,
+      column: 'single',
+      colorAudit: null,
+      metadataAudit: scan,
+    });
+    expect(rep.overallStatus).toBe('FAIL');
+    expect(rep.criteria.some((c) => c.id === 'pdf_fonts' && c.status === 'fail')).toBe(true);
+    expect(rep.criteria.some((c) => c.id === 'dpi' && c.status === 'warn')).toBe(true);
+
+    const snippets = generateFixSnippets(rep);
+    expect(snippets.matplotlib).toContain('"pdf.fonttype": 42');
+    expect(snippets.ggplot2).toContain('width = 57');
   });
 });
 

@@ -231,7 +231,7 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
   }
 
   if (isPdf(bytes)) {
-    const text = decodeLatin1(bytes.subarray(0, Math.min(bytes.length, 400_000)));
+    const text = decodeLatin1(bytes.subarray(0, Math.min(bytes.length, 600_000)));
     const entries: MetadataEntry[] = [];
     const pdfKeyRe = /\/(Author|Creator|Producer|Title|Subject|Keywords)\s*\(([^)]{1,200})\)/g;
     let m: RegExpExecArray | null;
@@ -257,6 +257,28 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
         reason: 'Contains local filesystem path, email, or ORCID inside PDF metadata.',
       });
     }
+
+    // Extract PDF /MediaBox [x0 y0 x1 y1] (1 PostScript pt = 25.4 / 72 mm) and detect /Subtype /Type3 bitmap fonts
+    let widthMm: number | null = null;
+    let heightMm: number | null = null;
+    const mediaBoxMatch = text.match(
+      /\/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]/,
+    );
+    if (mediaBoxMatch) {
+      const x0 = Number.parseFloat(mediaBoxMatch[1]);
+      const y0 = Number.parseFloat(mediaBoxMatch[2]);
+      const x1 = Number.parseFloat(mediaBoxMatch[3]);
+      const y1 = Number.parseFloat(mediaBoxMatch[4]);
+      const wPt = Math.abs(x1 - x0);
+      const hPt = Math.abs(y1 - y0);
+      if (wPt > 1 && hPt > 1) {
+        widthMm = Number(((wPt * 25.4) / 72).toFixed(1));
+        heightMm = Number(((hPt * 25.4) / 72).toFixed(1));
+      }
+    }
+    const type3Matches = text.match(/\/Subtype\s*\/Type3\b/g);
+    const type3FontCount = type3Matches ? type3Matches.length : 0;
+
     return {
       fileFormat: 'pdf',
       entries,
@@ -264,6 +286,12 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
       embeddedDpiX: null,
       embeddedDpiY: null,
       canLosslessScrub: false,
+      pdfInfo: {
+        widthMm,
+        heightMm,
+        hasType3Fonts: type3FontCount > 0,
+        type3FontCount,
+      },
     };
   }
 
