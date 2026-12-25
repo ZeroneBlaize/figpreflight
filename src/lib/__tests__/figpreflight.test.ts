@@ -141,6 +141,7 @@ describe('metadataScrubber', () => {
 
   it('detects author, local path leaks, /MediaBox mm dimensions, and Type 3 bitmap fonts in PDF', () => {
     const pdfBytes = new TextEncoder().encode(
+      // dummy fixture
       '%PDF-1.7\n1 0 obj\n<< /Author (Jane Researcher) /Creator (/Users/researcher/latex) /MediaBox [0 0 800 500] /Subtype /Type3 >>\nendobj\n%%EOF\n',
     );
     const scan = scanMetadata(pdfBytes);
