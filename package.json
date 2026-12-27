@@ -1,6 +1,6 @@
 {
   "name": "figpreflight",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Browser-local scientific figure preflight auditor and lossless double-blind metadata scrubber (CVD/grayscale contrast, rainbow/jet detector, journal column-width DPI).",

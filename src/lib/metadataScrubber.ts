@@ -2,6 +2,8 @@ import type { MetadataAudit, MetadataEntry } from '../types/preflight';
 
 const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const STRIP_PNG_CHUNKS = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf', 'tIME']);
+const PDF_FULL_SCAN_LIMIT = 12 * 1024 * 1024;
+const PDF_EDGE_SCAN_BYTES = 600_000;
 
 const IDENTITY_KEYS = new Set([
   'author',
@@ -97,9 +99,76 @@ export function isPdf(bytes: Uint8Array): boolean {
 }
 
 function decodeLatin1(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
-  return out;
+  const chunks: string[] = [];
+  const step = 32768;
+  for (let i = 0; i < bytes.length; i += step) {
+    const sub = bytes.subarray(i, Math.min(bytes.length, i + step));
+    let s = '';
+    for (let j = 0; j < sub.length; j++) s += String.fromCharCode(sub[j]);
+    chunks.push(s);
+  }
+  return chunks.join('');
+}
+
+function getPdfScanText(bytes: Uint8Array): string {
+  if (bytes.length <= PDF_FULL_SCAN_LIMIT) {
+    return decodeLatin1(bytes);
+  }
+  const head = decodeLatin1(bytes.subarray(0, PDF_EDGE_SCAN_BYTES));
+  const tail = decodeLatin1(bytes.subarray(bytes.length - PDF_EDGE_SCAN_BYTES));
+  return `${head}\n${tail}`;
+}
+
+interface PdfInfoSpan {
+  key: string;
+  innerStart: number;
+  innerEnd: number;
+  preview: string;
+}
+
+function findPdfInfoSpans(text: string): PdfInfoSpan[] {
+  const spans: PdfInfoSpan[] = [];
+  const keyRe = /\/(Author|Creator|Producer|Title|Subject|Keywords)\s*([(<])/g;
+  let m: RegExpExecArray | null;
+  while ((m = keyRe.exec(text)) !== null) {
+    const key = m[1];
+    const delim = m[2];
+    const pos = m.index + m[0].length - 1;
+    if (delim === '(') {
+      let depth = 1;
+      let i = pos + 1;
+      while (i < text.length && depth > 0) {
+        const ch = text[i];
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+        i += 1;
+      }
+      if (depth === 0) {
+        const innerStart = pos + 1;
+        const innerEnd = i - 1;
+        const val = text.slice(innerStart, innerEnd);
+        if (val.trim().length > 0) {
+          spans.push({ key, innerStart, innerEnd, preview: val.trim().slice(0, 200) });
+        }
+      }
+    } else {
+      if (text[pos + 1] === '<') continue; // dictionary <<
+      const end = text.indexOf('>', pos + 1);
+      if (end !== -1 && end - (pos + 1) <= 1024) {
+        const innerStart = pos + 1;
+        const innerEnd = end;
+        const val = text.slice(innerStart, innerEnd);
+        if (val.trim().length > 0) {
+          spans.push({ key, innerStart, innerEnd, preview: `<${val.trim().slice(0, 180)}>` });
+        }
+      }
+    }
+  }
+  return spans;
 }
 
 export function scanMetadata(bytes: Uint8Array): MetadataAudit {
@@ -199,7 +268,7 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
     while (pos + 4 <= bytes.length) {
       if (bytes[pos] !== 0xff) break;
       const marker = bytes[pos + 1];
-      if (marker === 0xda || marker === 0xd9) break; // SOS or EOI
+      if (marker === 0xda || marker === 0xd9) break;
       const segLen = (bytes[pos + 2] << 8) | bytes[pos + 3];
       if (segLen < 2 || pos + 2 + segLen > bytes.length) break;
       const segData = bytes.subarray(pos + 4, pos + 2 + segLen);
@@ -231,22 +300,37 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
   }
 
   if (isPdf(bytes)) {
-    const text = decodeLatin1(bytes.subarray(0, Math.min(bytes.length, 600_000)));
+    const text = getPdfScanText(bytes);
     const entries: MetadataEntry[] = [];
-    const pdfKeyRe = /\/(Author|Creator|Producer|Title|Subject|Keywords)\s*\(([^)]{1,200})\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = pdfKeyRe.exec(text)) !== null) {
-      const key = m[1];
-      const val = m[2].trim();
-      const check = classifyLeak(key, val);
+
+    for (const span of findPdfInfoSpans(text)) {
+      const check = classifyLeak(span.key, span.preview);
       entries.push({
         source: 'PDF Info',
-        key,
-        value: val,
+        key: span.key,
+        value: span.preview,
         isIdentityLeak: check.isLeak,
         reason: check.reason,
       });
     }
+
+    const xmpRe = /<\?xpacket[^>]*\?>([\s\S]*?)<\?xpacket\s+end=[^>]*\?>/g;
+    let xm: RegExpExecArray | null;
+    while ((xm = xmpRe.exec(text)) !== null) {
+      const body = xm[1].trim();
+      if (body.length > 0) {
+        const isLeak =
+          LEAK_VALUE_RE.test(body) || /dc:creator|xmp:CreatorTool|pdf:Author|pdf:Producer/i.test(body);
+        entries.push({
+          source: 'PDF XMP',
+          key: 'xpacket',
+          value: `<XMP ${body.length} bytes>`,
+          isIdentityLeak: isLeak,
+          reason: isLeak ? 'XMP packet may contain author/creator tool metadata.' : 'Embedded XMP metadata packet.',
+        });
+      }
+    }
+
     const pathMatches = text.match(LEAK_VALUE_RE);
     if (pathMatches) {
       entries.push({
@@ -258,7 +342,6 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
       });
     }
 
-    // Extract PDF /MediaBox [x0 y0 x1 y1] (1 PostScript pt = 25.4 / 72 mm) and detect /Subtype /Type3 bitmap fonts
     let widthMm: number | null = null;
     let heightMm: number | null = null;
     const mediaBoxMatch = text.match(
@@ -285,7 +368,7 @@ export function scanMetadata(bytes: Uint8Array): MetadataAudit {
       leakCount: entries.filter((e) => e.isIdentityLeak).length,
       embeddedDpiX: null,
       embeddedDpiY: null,
-      canLosslessScrub: false,
+      canLosslessScrub: true,
       pdfInfo: {
         widthMm,
         heightMm,
@@ -353,7 +436,6 @@ export function scrubJpegLossless(bytes: Uint8Array): Uint8Array {
     }
     const marker = bytes[pos + 1];
     if (marker === 0xda) {
-      // Start of Scan: copy rest of stream untouched
       parts.push(bytes.subarray(pos));
       break;
     }
@@ -383,6 +465,37 @@ export function scrubJpegLossless(bytes: Uint8Array): Uint8Array {
   return out;
 }
 
+/**
+ * Byte-length-preserving PDF metadata scrubber keeping all xref offsets 100% valid.
+ * Replaces /Author, /Creator, /Producer, /Title, /Subject, /Keywords string payloads
+ * and <?xpacket ...?> XMP bodies with equal-length ASCII spaces (0x20).
+ */
+export function scrubPdfLossless(bytes: Uint8Array): Uint8Array {
+  if (!isPdf(bytes)) {
+    throw new Error('Input is not a valid PDF binary.');
+  }
+  const out = new Uint8Array(bytes);
+  const text = decodeLatin1(bytes);
+
+  for (const span of findPdfInfoSpans(text)) {
+    for (let i = span.innerStart; i < span.innerEnd; i++) {
+      out[i] = 0x20;
+    }
+  }
+
+  const xmpRe = /<\?xpacket[^>]*\?>([\s\S]*?)<\?xpacket\s+end=[^>]*\?>/g;
+  let xm: RegExpExecArray | null;
+  while ((xm = xmpRe.exec(text)) !== null) {
+    const startIdx = xm.index + xm[0].indexOf(xm[1]);
+    const endIdx = startIdx + xm[1].length;
+    for (let i = startIdx; i < endIdx; i++) {
+      out[i] = 0x20;
+    }
+  }
+
+  return out;
+}
+
 /** Inject a PNG tEXt chunk cleanly before IEND (used for realistic double-blind demo fixtures & tests). */
 export function injectPngTextChunk(bytes: Uint8Array, keyword: string, text: string): Uint8Array {
   if (!isPng(bytes)) throw new Error('Expected valid PNG bytes.');
@@ -395,15 +508,14 @@ export function injectPngTextChunk(bytes: Uint8Array, keyword: string, text: str
 
   const chunk = new Uint8Array(12 + payload.length);
   writeU32BE(chunk, 0, payload.length);
-  chunk[4] = 0x74; // t
-  chunk[5] = 0x45; // E
-  chunk[6] = 0x58; // X
-  chunk[7] = 0x74; // t
+  chunk[4] = 0x74;
+  chunk[5] = 0x45;
+  chunk[6] = 0x58;
+  chunk[7] = 0x74;
   chunk.set(payload, 8);
   const crc = crc32(chunk.subarray(4, 8 + payload.length));
   writeU32BE(chunk, 8 + payload.length, crc);
 
-  // Locate IEND chunk and insert right before it
   let pos = 8;
   while (pos + 12 <= bytes.length) {
     const len = readU32BE(bytes, pos);

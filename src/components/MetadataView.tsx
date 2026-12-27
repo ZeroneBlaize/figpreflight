@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, CheckCircle2, Copy, Download, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react';
 import { formatReportMarkdown } from '../lib/auditEngine';
-import { scrubJpegLossless, scrubPngLossless } from '../lib/metadataScrubber';
+import { scrubJpegLossless, scrubPdfLossless, scrubPngLossless } from '../lib/metadataScrubber';
 import type { FigureAuditReport } from '../types/preflight';
 
 interface MetadataViewProps {
@@ -59,6 +59,9 @@ export function MetadataView({ report, rawBytes, onReplaceScrubbedBytes }: Metad
     }
     if (meta.fileFormat === 'jpeg') {
       return { bytes: scrubJpegLossless(rawBytes), mime: 'image/jpeg' };
+    }
+    if (meta.fileFormat === 'pdf') {
+      return { bytes: scrubPdfLossless(rawBytes), mime: 'application/pdf' };
     }
     return null;
   };

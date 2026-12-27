@@ -1,4 +1,4 @@
-import { computeEffectiveDpi } from './journalPresets';
+import { computeEffectiveDpi, resolveTargetWidthMm } from './journalPresets';
 import type { HairlineAudit } from './strokeAudit';
 import type {
   ColorAudit,
@@ -16,6 +16,7 @@ export function buildFigureAuditReport(params: {
   heightPx: number;
   journal: JournalPreset;
   column: ColumnLayout;
+  customWidthMm?: number | null;
   colorAudit: ColorAudit | null;
   metadataAudit: MetadataAudit;
   hairlineAudit?: HairlineAudit | null;
@@ -27,12 +28,14 @@ export function buildFigureAuditReport(params: {
     heightPx,
     journal,
     column,
+    customWidthMm,
     colorAudit,
     metadataAudit,
     hairlineAudit,
   } = params;
-  const effectiveDpi = computeEffectiveDpi(widthPx, journal, column);
-  const targetMm = column === 'single' ? journal.singleMm : journal.doubleMm;
+  const effectiveDpi = computeEffectiveDpi(widthPx, journal, column, customWidthMm);
+  const targetMm = resolveTargetWidthMm(journal, column, customWidthMm);
+  const colLabel = customWidthMm && customWidthMm > 0 ? `${customWidthMm} mm custom` : `${column}-col`;
   const criteria: CriterionResult[] = [];
 
   // 1. Resolution / Effective DPI (or PDF MediaBox physical mm dimensions)
@@ -45,16 +48,16 @@ export function buildFigureAuditReport(params: {
           id: 'dpi',
           label: 'PDF Physical Width (MediaBox)',
           status: 'warn',
-          summary: `PDF is ${pdf.widthMm} × ${pdf.heightMm} mm vs. ${targetMm} mm target (${column}-col)`,
+          summary: `PDF is ${pdf.widthMm} × ${pdf.heightMm} mm vs. ${targetMm} mm target (${colLabel})`,
           detail: `Scaling a ${pdf.widthMm} mm vector PDF to ${targetMm} mm (${Math.round((1 / ratio) * 100)}%) shrinks or inflates label font sizes disproportionately.`,
-          fix: `Export at exact ${targetMm} mm (${(targetMm / 25.4).toFixed(2)} in) canvas width so 7–8 pt typography prints true to size.`,
+          fix: `Export with layout="constrained" (NOT bbox_inches="tight") at exact ${targetMm} mm (${(targetMm / 25.4).toFixed(2)} in) canvas width so 7–8 pt typography prints true to size.`,
         });
       } else {
         criteria.push({
           id: 'dpi',
           label: 'PDF Physical Width (MediaBox)',
           status: 'pass',
-          summary: `PDF MediaBox ${pdf.widthMm} × ${pdf.heightMm} mm matches ${targetMm} mm (${column}-col)`,
+          summary: `PDF MediaBox ${pdf.widthMm} × ${pdf.heightMm} mm matches ${targetMm} mm (${colLabel})`,
           detail: 'Physical vector artboard aligns closely with target journal column dimensions.',
         });
       }
@@ -235,9 +238,9 @@ export function buildFigureAuditReport(params: {
       id: 'metadata',
       label: 'Double-Blind Metadata Hygiene',
       status: 'warn',
-      summary: `${metadataAudit.entries.length} non-identifying metadata tag(s) present (software/timestamp)`,
-      detail: 'No explicit author/path strings found, but stripping software/timestamp chunks is cleanest for blind review.',
-      fix: metadataAudit.canLosslessScrub ? 'Use 1-click lossless scrub in Metadata & Scrub.' : undefined,
+      summary: `${metadataAudit.entries.length} non-identifying metadata tag(s) present (${metadataAudit.entries.map((e) => e.key).join(', ')})`,
+      detail: 'No explicit author/path strings found, but stripping software/timestamp chunks is cleanest for strict blind review.',
+      fix: 'Use 1-click lossless scrub in Metadata & Scrub (or `figpreflight scrub --in-place`).',
     });
   } else {
     criteria.push({
@@ -291,6 +294,7 @@ export function buildFigureAuditReport(params: {
     heightPx,
     journal,
     column,
+    customWidthMm,
     effectiveDpi,
     overallStatus,
     score,
@@ -304,16 +308,16 @@ export function generateFixSnippets(report: FigureAuditReport): {
   matplotlib: string;
   ggplot2: string;
 } {
-  const targetMm = report.column === 'single' ? report.journal.singleMm : report.journal.doubleMm;
+  const targetMm = resolveTargetWidthMm(report.journal, report.column, report.customWidthMm);
   const widthIn = (targetMm / 25.4).toFixed(2);
-  const heightIn = ((targetMm * 0.68) / 25.4).toFixed(2);
+  const heightIn = ((targetMm * (report.column === 'graphical' ? 0.4 : 0.68)) / 25.4).toFixed(2);
   const hasCvdOrJet = report.criteria.some(
     (c) => (c.id === 'colormap' || c.id === 'cvd') && c.status !== 'pass',
   );
   const hasPdfType3 = report.criteria.some((c) => c.id === 'pdf_fonts' && c.status === 'fail');
 
   const pyLines = [
-    `# Target: ${report.journal.name} (${report.column}-column = ${targetMm} mm)`,
+    `# Target: ${report.journal.name} (${report.column} = ${targetMm} mm)`,
     'import matplotlib.pyplot as plt',
     '',
     'plt.rcParams.update({',
@@ -330,12 +334,12 @@ export function generateFixSnippets(report: FigureAuditReport): {
     ...(hasCvdOrJet
       ? ['OKABE_ITO = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]']
       : []),
-    `fig, ax = plt.subplots(figsize=(${widthIn}, ${heightIn}), dpi=600)`,
+    `# Avoid bbox_inches="tight" on PDFs — it expands /MediaBox past ${targetMm} mm!`,
+    `fig, ax = plt.subplots(figsize=(${widthIn}, ${heightIn}), dpi=600, layout="constrained")`,
     'fig.savefig(',
-    '    "figure_clean.png",',
+    `    "figure_clean.${report.metadataAudit.fileFormat === 'pdf' ? 'pdf' : 'png'}",`,
     '    dpi=600,',
-    '    bbox_inches="tight",',
-    '    metadata={"Author": None, "Creator": None, "Software": None},',
+    '    metadata={"Author": None, "Creator": None, "Producer": None, "Title": None},',
     ')',
   ];
 

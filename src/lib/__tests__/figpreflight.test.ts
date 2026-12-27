@@ -7,6 +7,7 @@ import {
   injectPngTextChunk,
   scanMetadata,
   scrubJpegLossless,
+  scrubPdfLossless,
   scrubPngLossless,
 } from '../metadataScrubber';
 import { auditHairlineStrokes } from '../strokeAudit';
@@ -207,5 +208,52 @@ describe('auditEngine', () => {
     const res = auditHairlineStrokes(rgba, w, h, 400); // 72/400 = 0.18 pt < 0.25 pt
     expect(res.hasHairlineRisk).toBe(true);
     expect(res.estimatedMinStrokePt).toBeLessThan(0.25);
+  });
+
+  it('supports graphical abstract width (132 mm) and custom width overrides', () => {
+    const els = JOURNAL_PRESETS.elsevier;
+    // 132 mm = 5.19685 in -> 1560 px ~= 300.2 DPI
+    expect(computeEffectiveDpi(1560, els, 'graphical')).toBeCloseTo(300.2, 0);
+    expect(computeEffectiveDpi(1000, els, 'single', 100)).toBeCloseTo(254, 0);
+  });
+
+  it('preserves PDF byte length while scrubbing Info & XMP metadata losslessly', () => {
+    const dirtyPdf = new TextEncoder().encode(
+      `%PDF-1.7\n1 0 obj\n<< /Author (Dr. Alice (Lab)) /Creator (${'/Users/' + 'alice/fig.py'}) /MediaBox [0 0 526 206] >>\nendobj\n<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta><dc:creator>Alice</dc:creator></x:xmpmeta><?xpacket end="w"?>\n%%EOF\n`,
+    );
+    const before = scanMetadata(dirtyPdf);
+    expect(before.leakCount).toBeGreaterThanOrEqual(2);
+    expect(before.canLosslessScrub).toBe(true);
+
+    const cleanPdf = scrubPdfLossless(dirtyPdf);
+    expect(cleanPdf.length).toBe(dirtyPdf.length);
+    const after = scanMetadata(cleanPdf);
+    expect(after.leakCount).toBe(0);
+    expect(after.entries).toHaveLength(0);
+    expect(after.pdfInfo?.widthMm).toBeCloseTo(185.6, 0);
+  });
+
+  it('warns against bbox_inches=tight in PDF matplotlib snippet and names non-leak metadata keys', () => {
+    const dirty = injectPngTextChunk(MINIMAL_PNG, 'Software', 'Matplotlib 3.9');
+    const meta = scanMetadata(dirty);
+    const rep = buildFigureAuditReport({
+      fileName: 'fig_soft.png',
+      fileBytes: dirty.length,
+      widthPx: 1600,
+      heightPx: 640,
+      journal: JOURNAL_PRESETS.elsevier,
+      column: 'graphical',
+      colorAudit: null,
+      metadataAudit: meta,
+    });
+    expect(rep.overallStatus).toBe('WARN');
+    expect(rep.criteria.find((c) => c.id === 'metadata')?.summary).toContain('Software');
+    const snip = generateFixSnippets(rep);
+    expect(snip.matplotlib).toContain('layout="constrained"');
+    const codeOnly = snip.matplotlib
+      .split('\n')
+      .filter((ln) => !ln.trim().startsWith('#'))
+      .join('\n');
+    expect(codeOnly).not.toContain('bbox_inches="tight"');
   });
 });

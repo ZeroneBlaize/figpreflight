@@ -8,7 +8,7 @@ export type JournalId =
   | 'plos'
   | 'agu'
   | 'neurips';
-export type ColumnLayout = 'single' | 'double';
+export type ColumnLayout = 'single' | 'double' | 'graphical';
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'info';
 export type VisionMode = 'normal' | 'deuteranopia' | 'protanopia' | 'tritanopia' | 'grayscale';
 
@@ -97,6 +97,7 @@ export interface FigureAuditReport {
   heightPx: number;
   journal: JournalPreset;
   column: ColumnLayout;
+  customWidthMm?: number | null;
   effectiveDpi: number;
   overallStatus: 'PASS' | 'WARN' | 'FAIL';
   score: number;

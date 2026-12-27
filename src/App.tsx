@@ -16,7 +16,7 @@ import { SettingsCliView } from './components/SettingsCliView';
 import { buildFigureAuditReport } from './lib/auditEngine';
 import { auditFigurePixels } from './lib/colorAudit';
 import { computeEffectiveDpi, JOURNAL_PRESETS } from './lib/journalPresets';
-import { isPdf, scanMetadata, scrubJpegLossless, scrubPngLossless } from './lib/metadataScrubber';
+import { isPdf, scanMetadata, scrubJpegLossless, scrubPdfLossless, scrubPngLossless } from './lib/metadataScrubber';
 import { generateCleanPublicationSample, generateFlawedJetSample } from './lib/sampleFigures';
 import { auditHairlineStrokes } from './lib/strokeAudit';
 import type { ColorAudit, ColumnLayout, JournalId, MetadataAudit } from './types/preflight';
@@ -78,6 +78,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('audit');
   const [journalId, setJournalId] = useState<JournalId>('nature');
   const [column, setColumn] = useState<ColumnLayout>('single');
+  const [customWidthMm, setCustomWidthMm] = useState<number | null>(null);
   const [batch, setBatch] = useState<LoadedFigure[]>([]);
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -168,12 +169,19 @@ export function App() {
         const cleanBytes =
           item.metadataAudit.fileFormat === 'jpeg'
             ? scrubJpegLossless(item.bytes)
-            : scrubPngLossless(item.bytes);
+            : item.metadataAudit.fileFormat === 'pdf'
+              ? scrubPdfLossless(item.bytes)
+              : scrubPngLossless(item.bytes);
         const outName = item.fileName.replace(/(\.[^.]+)$/, '_blind$1');
         const copy = new Uint8Array(cleanBytes.length);
         copy.set(cleanBytes);
         const blob = new Blob([copy], {
-          type: item.metadataAudit.fileFormat === 'jpeg' ? 'image/jpeg' : 'image/png',
+          type:
+            item.metadataAudit.fileFormat === 'jpeg'
+              ? 'image/jpeg'
+              : item.metadataAudit.fileFormat === 'pdf'
+                ? 'application/pdf'
+                : 'image/png',
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -235,7 +243,12 @@ export function App() {
         const sh = Math.max(1, Math.round(item.heightPx * scale));
         const hairlineAudit =
           item.rgba && item.widthPx > 0
-            ? auditHairlineStrokes(item.rgba, sw, sh, computeEffectiveDpi(item.widthPx, journal, column))
+            ? auditHairlineStrokes(
+                item.rgba,
+                sw,
+                sh,
+                computeEffectiveDpi(item.widthPx, journal, column, customWidthMm),
+              )
             : null;
         return buildFigureAuditReport({
           fileName: item.fileName,
@@ -244,12 +257,13 @@ export function App() {
           heightPx: item.heightPx,
           journal,
           column,
+          customWidthMm,
           colorAudit: item.colorAudit,
           metadataAudit: item.metadataAudit,
           hairlineAudit,
         });
       }),
-    [batch, journalId, column],
+    [batch, journalId, column, customWidthMm],
   );
 
   const report = batchReports[activeIndex] ?? null;
@@ -391,8 +405,10 @@ export function App() {
             imageBitmap={imageBitmap}
             journalId={journalId}
             column={column}
+            customWidthMm={customWidthMm}
             onChangeJournal={setJournalId}
             onChangeColumn={setColumn}
+            onChangeCustomWidthMm={setCustomWidthMm}
             onDropFiles={(files) => void handleFilesSelected(files)}
             onGoScrub={() => setActiveTab('metadata')}
           />

@@ -84,8 +84,25 @@ export const JOURNAL_PRESETS: Record<JournalId, JournalPreset> = {
   },
 };
 
-export function computeEffectiveDpi(widthPx: number, preset: JournalPreset, column: ColumnLayout): number {
-  const widthMm = column === 'single' ? preset.singleMm : preset.doubleMm;
+export const GRAPHICAL_ABSTRACT_MM = 132;
+
+export function resolveTargetWidthMm(
+  preset: JournalPreset,
+  column: ColumnLayout,
+  customWidthMm?: number | null,
+): number {
+  if (customWidthMm && customWidthMm > 0) return customWidthMm;
+  if (column === 'graphical') return GRAPHICAL_ABSTRACT_MM;
+  return column === 'single' ? preset.singleMm : preset.doubleMm;
+}
+
+export function computeEffectiveDpi(
+  widthPx: number,
+  preset: JournalPreset,
+  column: ColumnLayout,
+  customWidthMm?: number | null,
+): number {
+  const widthMm = resolveTargetWidthMm(preset, column, customWidthMm);
   const widthInches = widthMm / 25.4;
   return widthPx / widthInches;
 }

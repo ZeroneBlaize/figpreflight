@@ -114,3 +114,71 @@ def test_p1_tiff_support_and_hairline_detection(tmp_path: Path) -> None:
     assert any("TIFF" in iss for iss in audit.issues)
     assert main(["check", str(tif), "--journal", "nature", "--fail-on", "none"]) == 0
 
+
+def test_v02_warn_never_silent_and_graphical_abstract(tmp_path: Path) -> None:
+    fig = tmp_path / "graphical_abstract.png"
+    im = Image.new("RGB", (1600, 640), color=(255, 255, 255))
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Software", "Matplotlib version3.9.0")
+    im.save(fig, pnginfo=info)
+
+    audit = audit_figure_file(fig, journal="elsevier", column="graphical")
+    assert audit.overall_status == "WARN"
+    assert audit.metadata_count == 1
+    assert audit.metadata_leaks == 0
+    assert len(audit.issues) >= 1
+    assert "Software" in audit.issues[0]
+    assert audit.to_dict()["metadata_items"][0]["key"] == "Software"
+
+    # Multi-target scrub --in-place cleanly strips the Software chunk
+    assert main(["scrub", str(fig), "--in-place"]) == 0
+    after = audit_figure_file(fig, journal="elsevier", column="graphical")
+    assert after.overall_status == "PASS"
+    assert after.metadata_count == 0
+
+
+def test_v02_pdf_scrub_preserves_length_and_reads_tail_metadata(tmp_path: Path) -> None:
+    from figpreflight.core import scrub_jpeg_bytes, scrub_pdf_bytes
+
+    # Put /Info near EOF beyond 600KB padding to verify tail-scanning works
+    pad = b" " * 620_000
+    pdf = tmp_path / "large_fig.pdf"
+    dirty = (
+        b"%PDF-1.7\n1 0 obj\n<< /MediaBox [0 0 526.7 206.0] >>\nendobj\n"
+        + pad
+        + b"\n2 0 obj\n<< /Author (Dr. Carol (IIT)) /Creator (" + b"/home/" + b"carol/plot.py) >>\nendobj\n"
+        + b'<?xpacket begin="" id="W5M0"?><dc:creator>Carol</dc:creator><?xpacket end="w"?>\n%%EOF\n'
+    )
+    pdf.write_bytes(dirty)
+
+    before = audit_figure_file(pdf, journal="elsevier", column="double")
+    assert before.overall_status == "FAIL"
+    assert before.metadata_leaks >= 2
+    assert before.width_mm is not None and 180.0 <= before.width_mm <= 190.0
+
+    clean = scrub_pdf_bytes(dirty)
+    assert len(clean) == len(dirty)
+    pdf.write_bytes(clean)
+
+    after = audit_figure_file(pdf, journal="elsevier", column="double")
+    assert after.overall_status == "PASS"
+    assert after.metadata_leaks == 0
+    assert after.metadata_count == 0
+
+    # JPEG scrub check
+    com = b"Author: " + b"/Users/" + b"carol/fig.jpg"
+    jpeg_bytes = b"\xff\xd8\xff\xfe" + (len(com) + 2).to_bytes(2, "big") + com + b"\xff\xda\x00\x04\x11\x22\xff\xd9"
+    assert len(scan_binary_metadata(jpeg_bytes)) == 1
+    assert scan_binary_metadata(scrub_jpeg_bytes(jpeg_bytes)) == []
+
+
+def test_v02_cli_multi_target_and_custom_width(tmp_path: Path) -> None:
+    f1 = tmp_path / "a.png"
+    f2 = tmp_path / "b.png"
+    im = Image.new("RGB", (1200, 600), color=(255, 255, 255))
+    im.save(f1)
+    im.save(f2)
+
+    assert main(["check", str(f1), str(f2), "--width-mm", "100", "--fail-on", "fail"]) == 0
+    assert main(["scrub", str(f1), str(f2), "--in-place"]) == 0
+

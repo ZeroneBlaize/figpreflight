@@ -14,10 +14,10 @@ Everything runs 100% locally — zero server uploads, zero API keys, and zero ri
 
 ## What FigPreflight Audits
 
-1. **Journal Column-Width Effective DPI & PDF `/MediaBox` / Type 3 Fonts:** Calculates true printed DPI (and parses raw PDF `/MediaBox` physical mm dimensions + `/Subtype /Type3` bitmap font rejections) against **9 major journal specs**: **Nature Portfolio**, **Science**, **Cell Press**, **IEEE**, **Elsevier**, **Springer**, **PLOS**, **AGU / Copernicus**, and **NeurIPS / ICML**.
+1. **Journal Column-Width Effective DPI, Graphical Abstracts & PDF `/MediaBox` / Type 3 Fonts:** Calculates true printed DPI (and parses raw PDF `/MediaBox` physical mm dimensions + `/Subtype /Type3` bitmap font rejections) against **9 major journal specs** (**Nature Portfolio**, **Science**, **Cell Press**, **IEEE**, **Elsevier**, **Springer**, **PLOS**, **AGU / Copernicus**, and **NeurIPS / ICML**) plus **Graphical Abstract (`132 mm`)** and arbitrary `--width-mm` custom overrides.
 2. **Quantitative Colorblind (CVD) & Grayscale Contrast Collapse:** Applies linearized **Viénot, Brettel & Mollon (1999)** dichromacy matrices (**Deuteranopia**, **Protanopia**, **Tritanopia**) and **ITU-R BT.709** grayscale luminance, filters out white-blended anti-aliasing stroke fringes, and computes pairwise **CIELAB ΔE76** distances across dominant data hues — catching pairs that look distinct in normal vision (`ΔE ≥ 28`) but merge under colorblindness (`ΔE < 16`) or B&W print (`ΔE < 10`).
-3. **Rainbow / `jet` Detector & 1-Click `matplotlib`/`ggplot2` Fix Generator:** Flags non-uniform `jet`/`rainbow` maps and generates copyable `matplotlib` Python and `ggplot2` R export fix code tailored to the selected journal width, `pdf.fonttype = 42`, CVD-safe palettes, and metadata stripping.
-4. **Multi-Figure Batch Audit, TIFF Support & Hairline Check:** Drop 1 or an entire manuscript folder (`PNG`, `JPEG`, `PDF`, plus `.tif`/`.tiff` in the Python CLI) to inspect every figure, flag sub-`0.25 pt` hairline print dropout risks, and losslessly strip PNG/JPEG ancillary metadata chunks in one click without re-encoding image pixels.
+3. **Rainbow / `jet` Detector & 1-Click `matplotlib`/`ggplot2` Fix Generator:** Flags non-uniform `jet`/`rainbow` maps and generates copyable `matplotlib` Python (`layout="constrained"`, avoiding `bbox_inches="tight"` PDF `/MediaBox` blow-up!) and `ggplot2` R export fix code tailored to the selected journal width, `pdf.fonttype = 42`, CVD-safe palettes, and metadata stripping.
+4. **Multi-Target Batch Audit, TIFF Support, Hairline Check & Lossless PNG/JPEG/PDF Scrubbing:** Drop 1 or an entire manuscript folder (`PNG`, `JPEG`, `PDF`, plus `.tif`/`.tiff` in the Python CLI) to inspect every figure with full head+tail PDF scanning, explicit warning reasons (never silent `WARN`), flag sub-`0.25 pt` hairline print dropout risks, and losslessly scrub **PNG, JPEG, and byte-length-preserving PDF** metadata (keeping PDF `xref` tables valid) in place (`--in-place`).
 
 ---
 
@@ -43,11 +43,15 @@ git clone https://github.com/ZeroneBlaize/figpreflight.git
 cd figpreflight
 pip install -e ./cli
 
-# Audit every figure against Nature single-column specs
-figpreflight check paper/figures/ --journal nature --column single --fail-on fail
+# Audit every figure or multiple explicit files against Elsevier/Nature specs
+figpreflight check paper/figures/ --journal elsevier --column double --fail-on fail
 
-# Losslessly strip PNG metadata chunks for double-blind submission
-figpreflight scrub paper/figures/fig2.png --out paper/figures/fig2_blind.png
+# Audit a Graphical Abstract (5:2, 132 mm default) or explicit width
+figpreflight check Graphical_Abstract.png --journal elsevier --column graphical
+figpreflight check fig1.png --width-mm 100
+
+# Losslessly scrub PNG, JPEG, or PDF metadata in place (byte-length-preserving PDF scrub)
+figpreflight scrub paper/figures/ --in-place
 ```
 
 ### GitHub Action Usage

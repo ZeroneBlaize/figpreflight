@@ -102,11 +102,14 @@ export function SettingsCliView({
         <pre className="code-preview">
           <code>{`pip install -e ./cli
 
-# Audit every figure in paper/figures/ against Nature single-column specs
-figpreflight check paper/figures/ --journal nature --column single --fail-on fail
+# Audit multiple figures or an entire directory against Elsevier/Nature specs
+figpreflight check paper/figures/ --journal elsevier --column double --fail-on fail
 
-# Losslessly strip all PNG metadata chunks before double-blind submission
-figpreflight scrub paper/figures/fig2.png --out paper/figures/fig2_blind.png`}</code>
+# Audit a Graphical Abstract (5:2, 132 mm default) or custom width
+figpreflight check Graphical_Abstract.png --journal elsevier --column graphical
+
+# Losslessly scrub PNG, JPEG, or PDF metadata in place (preserves PDF xref offsets)
+figpreflight scrub paper/figures/ --in-place`}</code>
         </pre>
       </section>
 

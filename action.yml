@@ -1,22 +1,26 @@
 name: "FigPreflight"
-description: "Audit scientific manuscript figures for journal column-width DPI, colorblind contrast collapse, rainbow/jet colormaps, and double-blind metadata leaks."
+description: "Audit scientific manuscript figures for journal column-width DPI, graphical abstracts, colorblind contrast collapse, rainbow/jet colormaps, Type 3 fonts, and double-blind metadata leaks."
 branding:
   icon: "eye"
   color: "gray-dark"
 
 inputs:
   target:
-    description: "Path to a figure file or directory (e.g. paper/figures)"
+    description: "Path(s) to figure files or directory (e.g. paper/figures)"
     required: false
     default: "figures"
   journal:
-    description: "Target journal preset (nature, ieee, elsevier, agu, neurips)"
+    description: "Target journal preset (nature, science, cell, ieee, elsevier, springer, plos, agu, neurips)"
     required: false
     default: "nature"
   column:
-    description: "Target column layout (single, double)"
+    description: "Target column layout (single, double, graphical)"
     required: false
     default: "single"
+  width-mm:
+    description: "Optional explicit target printed width in mm (overrides column)"
+    required: false
+    default: ""
   fail-on:
     description: "Failure threshold (fail, warn, none)"
     required: false
@@ -31,7 +35,13 @@ runs:
         FP_TARGET: ${{ inputs.target }}
         FP_JOURNAL: ${{ inputs.journal }}
         FP_COLUMN: ${{ inputs.column }}
+        FP_WIDTH_MM: ${{ inputs.width-mm }}
         FP_FAIL_ON: ${{ inputs.fail-on }}
       run: |
         python3 -m pip install --quiet "${GITHUB_ACTION_PATH}/cli"
-        figpreflight check "$FP_TARGET" --journal "$FP_JOURNAL" --column "$FP_COLUMN" --fail-on "$FP_FAIL_ON"
+        WIDTH_ARGS=()
+        if [ -n "$FP_WIDTH_MM" ]; then
+          WIDTH_ARGS=(--width-mm "$FP_WIDTH_MM")
+        fi
+        # shellcheck disable=SC2086
+        figpreflight check $FP_TARGET --journal "$FP_JOURNAL" --column "$FP_COLUMN" "${WIDTH_ARGS[@]}" --fail-on "$FP_FAIL_ON"

@@ -26,8 +26,10 @@ interface AuditViewProps {
   imageBitmap: { width: number; height: number; rgba: Uint8ClampedArray } | null;
   journalId: JournalId;
   column: ColumnLayout;
+  customWidthMm: number | null;
   onChangeJournal: (id: JournalId) => void;
   onChangeColumn: (col: ColumnLayout) => void;
+  onChangeCustomWidthMm: (mm: number | null) => void;
   onDropFiles: (files: File[]) => void;
   onGoScrub: () => void;
 }
@@ -60,8 +62,10 @@ export function AuditView({
   imageBitmap,
   journalId,
   column,
+  customWidthMm,
   onChangeJournal,
   onChangeColumn,
+  onChangeCustomWidthMm,
   onDropFiles,
   onGoScrub,
 }: AuditViewProps) {
@@ -120,19 +124,53 @@ export function AuditView({
           <div className="segmented-mini" role="group" aria-label="Column layout">
             <button
               type="button"
-              className={column === 'single' ? 'active' : ''}
-              onClick={() => onChangeColumn('single')}
+              className={column === 'single' && !customWidthMm ? 'active' : ''}
+              onClick={() => {
+                onChangeCustomWidthMm(null);
+                onChangeColumn('single');
+              }}
             >
-              Single Col ({JOURNAL_PRESETS[journalId].singleMm} mm)
+              Single ({JOURNAL_PRESETS[journalId].singleMm} mm)
             </button>
             <button
               type="button"
-              className={column === 'double' ? 'active' : ''}
-              onClick={() => onChangeColumn('double')}
+              className={column === 'double' && !customWidthMm ? 'active' : ''}
+              onClick={() => {
+                onChangeCustomWidthMm(null);
+                onChangeColumn('double');
+              }}
             >
-              Double Col ({JOURNAL_PRESETS[journalId].doubleMm} mm)
+              Double ({JOURNAL_PRESETS[journalId].doubleMm} mm)
+            </button>
+            <button
+              type="button"
+              className={column === 'graphical' && !customWidthMm ? 'active' : ''}
+              onClick={() => {
+                onChangeCustomWidthMm(null);
+                onChangeColumn('graphical');
+              }}
+            >
+              Graphical (132 mm)
             </button>
           </div>
+          <label className="inline-field">
+            <span>Custom mm</span>
+            <input
+              type="number"
+              min={20}
+              max={400}
+              step={0.5}
+              placeholder="auto"
+              value={customWidthMm ?? ''}
+              aria-label="Custom printed width in millimeters"
+              style={{ width: '74px', padding: '5px 8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: '12px' }}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                const parsed = Number.parseFloat(raw);
+                onChangeCustomWidthMm(raw && Number.isFinite(parsed) && parsed > 0 ? parsed : null);
+              }}
+            />
+          </label>
         </div>
 
         {report && (

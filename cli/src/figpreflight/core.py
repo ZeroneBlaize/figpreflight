@@ -10,6 +10,10 @@ from PIL import Image
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 STRIP_PNG_CHUNKS = {b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"tIME"}
+GRAPHICAL_ABSTRACT_MM = 132.0
+PDF_FULL_SCAN_LIMIT = 12 * 1024 * 1024
+PDF_EDGE_SCAN_BYTES = 600_000
+
 IDENTITY_KEYS = {
     "author",
     "creator",
@@ -22,6 +26,7 @@ IDENTITY_KEYS = {
     "title",
     "subject",
 }
+PDF_INFO_KEYS = ("Author", "Creator", "Producer", "Title", "Subject", "Keywords")
 LEAK_VALUE_RE = re.compile(
     r"(?:/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+|"
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|orcid\.org/\d{4})",
@@ -54,6 +59,14 @@ class MetadataItem:
     value: str
     is_leak: bool
 
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "key": self.key,
+            "value": self.value,
+            "is_leak": self.is_leak,
+        }
+
 
 @dataclass(frozen=True)
 class FigureAudit:
@@ -69,22 +82,53 @@ class FigureAudit:
     metadata_leaks: int
     overall_status: str
     issues: list[str]
+    metadata_items: tuple[MetadataItem, ...] = ()
+    width_mm: float | None = None
+    height_mm: float | None = None
+    type3_fonts: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
             "path": self.path,
             "width_px": self.width_px,
             "height_px": self.height_px,
+            "width_mm": self.width_mm,
+            "height_mm": self.height_mm,
             "effective_dpi": round(self.effective_dpi, 1),
             "dpi_status": self.dpi_status,
+            "type3_fonts": self.type3_fonts,
             "jet_risk_score": self.jet_risk_score,
             "uses_rainbow_or_jet": self.uses_rainbow_or_jet,
             "cvd_collapsed_pairs": self.cvd_collapsed_pairs,
             "metadata_count": self.metadata_count,
             "metadata_leaks": self.metadata_leaks,
+            "metadata_items": [m.to_dict() for m in self.metadata_items],
             "overall_status": self.overall_status,
             "issues": self.issues,
         }
+
+
+def resolve_target_width_mm(
+    journal: str,
+    column: str,
+    width_mm: float | None = None,
+) -> float:
+    if width_mm is not None:
+        if width_mm <= 0:
+            raise ValueError("width_mm must be positive.")
+        return float(width_mm)
+    if column == "graphical":
+        return GRAPHICAL_ABSTRACT_MM
+    _, single_mm, double_mm, _ = JOURNAL_SPECS[journal]
+    return single_mm if column == "single" else double_mm
+
+
+def _pdf_scan_text(data: bytes) -> str:
+    if len(data) <= PDF_FULL_SCAN_LIMIT:
+        return data.decode("latin-1", errors="replace")
+    head = data[:PDF_EDGE_SCAN_BYTES].decode("latin-1", errors="replace")
+    tail = data[-PDF_EDGE_SCAN_BYTES:].decode("latin-1", errors="replace")
+    return head + "\n" + tail
 
 
 def _srgb_to_linear(c: int) -> float:
@@ -101,7 +145,7 @@ def _linear_to_srgb(v: float) -> int:
 def _rgb_to_lab(rgb: tuple[int, int, int]) -> tuple[float, float, float]:
     r, g, b = (_srgb_to_linear(c) for c in rgb)
     x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047
-    y = (r * 0.2126729 + g * 0.7151522 + b * 0.072175)
+    y = r * 0.2126729 + g * 0.7151522 + b * 0.072175
     z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883
 
     def f(t: float) -> float:
@@ -144,6 +188,71 @@ def _rgb_to_hsl(r: int, g: int, b: int) -> tuple[float, float, float]:
     return (hue * 60.0, sat, lum)
 
 
+def _parse_pdf_literal_value(text: str, start: int) -> tuple[str, int] | None:
+    """Parse a PDF literal string `(...)` starting at '(' respecting backslash escapes and nested parens."""
+    n = len(text)
+    if start >= n or text[start] != "(":
+        return None
+    depth = 0
+    i = start
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return (text[start + 1 : i], i + 1)
+        i += 1
+    return None
+
+
+def _iter_pdf_info_strings(data: bytes) -> list[tuple[str, int, int, str]]:
+    """Find (key, inner_start, inner_end, value_preview) for PDF Info literal/hex strings."""
+    key_pattern = re.compile(rb"/(Author|Creator|Producer|Title|Subject|Keywords)\s*([(<])")
+    hits: list[tuple[str, int, int, str]] = []
+    n = len(data)
+    for m in key_pattern.finditer(data):
+        key = m.group(1).decode("ascii")
+        delim = m.group(2)
+        pos = m.end() - 1
+        if delim == b"(":
+            depth = 1
+            i = pos + 1
+            while i < n and depth > 0:
+                b = data[i]
+                if b == 0x5C:  # backslash escape
+                    i += 2
+                    continue
+                if b == 0x28:  # (
+                    depth += 1
+                elif b == 0x29:  # )
+                    depth -= 1
+                i += 1
+            if depth == 0:
+                inner_start = pos + 1
+                inner_end = i - 1
+                raw = data[inner_start:inner_end]
+                if raw.strip():
+                    hits.append((key, inner_start, inner_end, raw.decode("latin-1", errors="replace").strip()[:200]))
+        else:
+            # Hex string <...>
+            if pos + 1 < n and data[pos + 1 : pos + 2] == b"<":
+                continue  # dictionary opener <<
+            end = data.find(b">", pos + 1)
+            if end != -1 and end - (pos + 1) <= 1024:
+                inner_start = pos + 1
+                inner_end = end
+                raw = data[inner_start:inner_end]
+                if raw.strip():
+                    preview = raw.decode("ascii", errors="replace").strip()[:180]
+                    hits.append((key, inner_start, inner_end, f"<{preview}>"))
+    return hits
+
+
 def scan_binary_metadata(data: bytes) -> list[MetadataItem]:
     items: list[MetadataItem] = []
     if data.startswith(PNG_SIG):
@@ -158,6 +267,11 @@ def scan_binary_metadata(data: bytes) -> list[MetadataItem]:
                 val = v_raw.replace(b"\x00", b" ").decode("latin-1", errors="replace").strip()[:240]
                 is_leak = bool(LEAK_VALUE_RE.search(val)) or key.lower() in IDENTITY_KEYS
                 items.append(MetadataItem(f"PNG {ctype.decode()}", key, val, is_leak))
+            elif ctype == b"zTXt" and b"\x00" in payload:
+                k_raw, _ = payload.split(b"\x00", 1)
+                key = k_raw.decode("latin-1", errors="replace")
+                is_leak = key.lower() in IDENTITY_KEYS
+                items.append(MetadataItem("PNG zTXt", key, f"<compressed {length} bytes>", is_leak))
             elif ctype == b"eXIf":
                 items.append(MetadataItem("PNG eXIf", "EXIF", f"<{length} bytes>", True))
             elif ctype == b"tIME":
@@ -167,12 +281,48 @@ def scan_binary_metadata(data: bytes) -> list[MetadataItem]:
             pos += 12 + length
         return items
 
+    if data[:2] == b"\xff\xd8":
+        pos = 2
+        while pos + 4 <= len(data):
+            if data[pos] != 0xFF:
+                break
+            marker = data[pos + 1]
+            if marker in (0xDA, 0xD9):
+                break
+            seg_len = struct.unpack(">H", data[pos + 2 : pos + 4])[0]
+            if seg_len < 2 or pos + 2 + seg_len > len(data):
+                break
+            seg_data = data[pos + 4 : pos + 2 + seg_len]
+            if marker in (0xE1, 0xED, 0xFE):
+                label = (
+                    "JPEG APP1"
+                    if marker == 0xE1
+                    else ("JPEG APP13" if marker == 0xED else "JPEG COM")
+                )
+                ascii_val = re.sub(r"[^\x20-\x7e]+", " ", seg_data.decode("latin-1", errors="replace")).strip()[:200]
+                is_leak = (
+                    marker == 0xE1
+                    or bool(LEAK_VALUE_RE.search(ascii_val))
+                    or bool(re.search(r"author|creator|artist|copyright", ascii_val, re.I))
+                )
+                items.append(MetadataItem(label, "Comment" if marker == 0xFE else "EXIF/XMP", ascii_val, is_leak))
+            pos += 2 + seg_len
+        return items
+
     if data.startswith(b"%PDF-"):
-        text = data[:400_000].decode("latin-1", errors="replace")
-        for m in re.finditer(r"/(Author|Creator|Producer|Title|Subject)\s*\(([^)]{1,200})\)", text):
-            key, val = m.group(1), m.group(2).strip()
+        text = _pdf_scan_text(data)
+        for key, _s, _e, val in _iter_pdf_info_strings(text.encode("latin-1", errors="replace")):
             is_leak = bool(LEAK_VALUE_RE.search(val)) or key.lower() in IDENTITY_KEYS
             items.append(MetadataItem("PDF Info", key, val, is_leak))
+        xmp_blocks = re.findall(r"<\?xpacket\b.*?\?>", text, re.S)
+        for blk in xmp_blocks:
+            body_text = re.sub(r"<\?xpacket[^>]*\?>", "", blk).strip()
+            if body_text:
+                is_leak = bool(
+                    LEAK_VALUE_RE.search(body_text)
+                    or re.search(r"dc:creator|xmp:CreatorTool|pdf:Author|pdf:Producer", body_text, re.I)
+                )
+                items.append(MetadataItem("PDF XMP", "xpacket", f"<XMP {len(body_text)} bytes>", is_leak))
         pm = LEAK_VALUE_RE.search(text)
         if pm:
             items.append(MetadataItem("PDF Stream", "Path/ID", pm.group(0), True))
@@ -198,11 +348,75 @@ def scrub_png_bytes(data: bytes) -> bytes:
     return b"".join(parts)
 
 
+def scrub_jpeg_bytes(data: bytes) -> bytes:
+    """Losslessly strip EXIF/XMP/IPTC/COM segments from a JPEG without re-encoding image scans."""
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("Input file is not a valid JPEG binary.")
+    parts = [data[:2]]
+    pos = 2
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            parts.append(data[pos:])
+            break
+        marker = data[pos + 1]
+        if marker == 0xDA:
+            parts.append(data[pos:])
+            break
+        if marker == 0xD9:
+            parts.append(data[pos : pos + 2])
+            break
+        seg_len = struct.unpack(">H", data[pos + 2 : pos + 4])[0]
+        seg_end = pos + 2 + seg_len
+        if seg_len < 2 or seg_end > len(data):
+            parts.append(data[pos:])
+            break
+        if marker not in (0xE1, 0xED, 0xFE):
+            parts.append(data[pos:seg_end])
+        pos = seg_end
+    return b"".join(parts)
+
+
+def scrub_pdf_bytes(data: bytes) -> bytes:
+    """Byte-length-preserving PDF metadata scrubber keeping all xref offsets 100% intact.
+
+    Blanks out /Author, /Creator, /Producer, /Title, /Subject, /Keywords string payloads
+    and <?xpacket ...?> XMP packet bodies using equal-length ASCII spaces (0x20).
+    """
+    if not data.startswith(b"%PDF-"):
+        raise ValueError("Input file is not a valid PDF binary.")
+    buf = bytearray(data)
+
+    for _key, inner_start, inner_end, _val in _iter_pdf_info_strings(data):
+        span = inner_end - inner_start
+        if span > 0:
+            buf[inner_start:inner_end] = b" " * span
+
+    # Blank inner body of XMP <?xpacket ...?> blocks with equal-length spaces
+    for xm in re.finditer(rb"(<\?xpacket[^>]*\?>)(.*?)(<\?xpacket\s+end=[^>]*\?>)", data, re.S):
+        inner_start = xm.start(2)
+        inner_end = xm.end(2)
+        if inner_end > inner_start:
+            buf[inner_start:inner_end] = b" " * (inner_end - inner_start)
+
+    return bytes(buf)
+
+
+def scrub_file_bytes(path: Path, data: bytes) -> tuple[bytes, str]:
+    if data.startswith(PNG_SIG):
+        return (scrub_png_bytes(data), "PNG")
+    if data[:2] == b"\xff\xd8":
+        return (scrub_jpeg_bytes(data), "JPEG")
+    if data.startswith(b"%PDF-"):
+        return (scrub_pdf_bytes(data), "PDF")
+    raise ValueError(f"Unsupported format for lossless scrub: {path}")
+
+
 def audit_figure_file(
     file_path: Path,
     *,
     journal: str = "nature",
     column: str = "single",
+    width_mm: float | None = None,
 ) -> FigureAudit:
     raw = file_path.read_bytes()
     meta = scan_binary_metadata(raw)
@@ -210,12 +424,21 @@ def audit_figure_file(
     issues: list[str] = []
 
     if leaks > 0:
-        issues.append(f"Double-blind leak: {leaks} identifying metadata chunk(s) found.")
+        leak_keys = ", ".join(dict.fromkeys(m.key for m in meta if m.is_leak))
+        issues.append(f"Double-blind leak: {leaks} identifying metadata chunk(s) found ({leak_keys}).")
+    elif meta:
+        meta_keys = ", ".join(dict.fromkeys(m.key for m in meta))
+        issues.append(
+            f"Non-identifying metadata chunk(s) present ({meta_keys}); "
+            "strip with 'figpreflight scrub --in-place' for strict double-blind submission."
+        )
+
+    target_mm = resolve_target_width_mm(journal, column, width_mm=width_mm)
+    _, _, _, min_dpi = JOURNAL_SPECS[journal]
+    col_label = f"{width_mm:.1f} mm custom" if width_mm is not None else f"{column}-col"
 
     if raw.startswith(b"%PDF-"):
-        text = raw[:600_000].decode("latin-1", errors="replace")
-        _, single_mm, double_mm, _ = JOURNAL_SPECS[journal]
-        target_mm = single_mm if column == "single" else double_mm
+        text = _pdf_scan_text(raw)
         type3_count = len(re.findall(r"/Subtype\s*/Type3\b", text))
         if type3_count > 0:
             issues.append(
@@ -226,14 +449,16 @@ def audit_figure_file(
             text,
         )
         dpi_stat = "INFO"
+        w_mm: float | None = None
+        h_mm: float | None = None
         if mb:
-            w_mm = abs(float(mb.group(3)) - float(mb.group(1))) * 25.4 / 72.0
-            h_mm = abs(float(mb.group(4)) - float(mb.group(2))) * 25.4 / 72.0
+            w_mm = round(abs(float(mb.group(3)) - float(mb.group(1))) * 25.4 / 72.0, 1)
+            h_mm = round(abs(float(mb.group(4)) - float(mb.group(2))) * 25.4 / 72.0, 1)
             ratio = w_mm / target_mm if target_mm > 0 else 1.0
             if ratio > 1.2 or ratio < 0.7:
                 dpi_stat = "WARN"
                 issues.append(
-                    f"PDF MediaBox {w_mm:.1f}x{h_mm:.1f} mm mismatches {target_mm} mm ({column}-col)."
+                    f"PDF MediaBox {w_mm:.1f}x{h_mm:.1f} mm mismatches {target_mm:.1f} mm ({col_label})."
                 )
             else:
                 dpi_stat = "PASS"
@@ -252,19 +477,19 @@ def audit_figure_file(
             metadata_leaks=leaks,
             overall_status=status,
             issues=issues,
+            metadata_items=tuple(meta),
+            width_mm=w_mm,
+            height_mm=h_mm,
+            type3_fonts=type3_count,
         )
-
-    _, single_mm, double_mm, min_dpi = JOURNAL_SPECS[journal]
-    target_mm = single_mm if column == "single" else double_mm
 
     with Image.open(file_path) as im:
         width_px, height_px = im.size
         eff_dpi = width_px / (target_mm / 25.4)
         dpi_status = "PASS" if eff_dpi >= min_dpi else "FAIL"
         if dpi_status == "FAIL":
-            issues.append(f"Low effective DPI: {eff_dpi:.1f} DPI at {target_mm} mm (min {min_dpi}).")
+            issues.append(f"Low effective DPI: {eff_dpi:.1f} DPI at {target_mm:.1f} mm ({col_label}, min {min_dpi}).")
 
-        # Scan TIFF tags (Artist=315, ImageDescription=270, Software=305, Copyright=33432) for double-blind leaks
         if file_path.suffix.lower() in {".tif", ".tiff"}:
             tiff_tags = getattr(im, "tag_v2", {}) or {}
             tag_names = {270: "ImageDescription", 305: "Software", 315: "Artist", 33432: "Copyright"}
@@ -278,14 +503,12 @@ def audit_figure_file(
             if leaks > 0 and not any("Double-blind leak" in i for i in issues):
                 issues.append(f"Double-blind leak: {leaks} identifying metadata tag(s) found in TIFF.")
 
-        # Downsample copy for fast deterministic color audit
         thumb = im.convert("RGB")
         thumb.thumbnail((320, 320))
         raw_rgb = thumb.tobytes()
         pixels = [(raw_rgb[k], raw_rgb[k + 1], raw_rgb[k + 2]) for k in range(0, len(raw_rgb), 3)]
         tw, th = thumb.size
 
-    # Hairline stroke heuristic on sampled grid (flags ultra-thin < 0.25 pt 1px strokes)
     hairline_warn = False
     if eff_dpi > 288.0 and tw >= 4 and th >= 4:
         ink = 0
@@ -405,4 +628,8 @@ def audit_figure_file(
         metadata_leaks=leaks,
         overall_status=overall,
         issues=issues,
+        metadata_items=tuple(meta),
+        width_mm=round(width_px / (eff_dpi / 25.4), 1) if eff_dpi > 0 else None,
+        height_mm=round(height_px / (eff_dpi / 25.4), 1) if eff_dpi > 0 else None,
+        type3_fonts=0,
     )
